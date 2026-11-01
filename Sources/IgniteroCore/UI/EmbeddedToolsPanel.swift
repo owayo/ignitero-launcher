@@ -3,18 +3,14 @@ import SwiftUI
 
 @MainActor
 public final class EmbeddedToolsPanel: NSPanel, NSWindowDelegate {
-  private let model: EmbeddedToolsModel
-  private var presentedMode: EmbeddedToolsModel.Mode
   public var onDismiss: (() -> Void)?
   /// - Parameter logoStore: ブランドアイコンの読み込み元。nil なら `.app` に同梱したものを読む。
   public init(model: EmbeddedToolsModel, logoStore: ProviderLogoStore? = nil) {
-    self.model = model
-    presentedMode = model.mode
     super.init(
-      contentRect: NSRect(x: 0, y: 0, width: 760, height: model.mode == .usage ? 440 : 560),
+      contentRect: NSRect(x: 0, y: 0, width: 760, height: 440),
       styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: true)
-    minSize = NSSize(
-      width: model.mode == .usage ? 680 : 560, height: model.mode == .usage ? 340 : 380)
+    minSize = NSSize(width: 680, height: 340)
+    title = "AI利用枠"
     isReleasedWhenClosed = false
     isFloatingPanel = true
     level = .floating
@@ -27,13 +23,6 @@ public final class EmbeddedToolsPanel: NSPanel, NSWindowDelegate {
   public override func cancelOperation(_ sender: Any?) { close() }
   public func windowWillClose(_ notification: Notification) { onDismiss?() }
   public func present() {
-    if presentedMode != model.mode {
-      minSize = NSSize(
-        width: model.mode == .usage ? 680 : 560, height: model.mode == .usage ? 340 : 380)
-      setContentSize(NSSize(width: 760, height: model.mode == .usage ? 440 : 560))
-      presentedMode = model.mode
-    }
-    title = model.mode == .usage ? "AI利用枠" : "WebページをMarkdownでコピー"
     let screen =
       NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
     if let visible = screen?.visibleFrame {
@@ -52,15 +41,13 @@ public final class EmbeddedToolsPanel: NSPanel, NSWindowDelegate {
 }
 
 private struct EmbeddedToolsView: View {
-  @Bindable var model: EmbeddedToolsModel
+  let model: EmbeddedToolsModel
   let onClose: () -> Void
-  @State private var copied = false
   @State private var showsHelp = false
   @State private var showsWarnings = false
-  @FocusState private var urlFocused: Bool
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      if model.mode == .usage { usageView } else { markdownView }
+      usageView
       if !model.errorMessage.isEmpty {
         Text(model.errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
           .lineLimit(5).accessibilityLabel("取得エラー")
@@ -69,42 +56,29 @@ private struct EmbeddedToolsView: View {
         Button("閉じる", action: onClose).keyboardShortcut(.cancelAction)
         if model.isLoading {
           ProgressView().controlSize(.small)
-          Text(model.mode == .usage ? "利用枠を取得中…" : "ページを取得中…").foregroundStyle(.secondary)
+          Text("利用枠を取得中…").foregroundStyle(.secondary)
           Button("中止") { model.cancelRequest() }
         }
         Spacer()
-        if model.mode == .usage {
-          Button("ヘルプ") { showsHelp.toggle() }
-            .popover(isPresented: $showsHelp) {
-              VStack(alignment: .leading, spacing: 12) {
-                Text("AI利用枠の取得").font(.headline)
-                Text("ai-usageの設定と認証情報を使います。Chromeのアカウントが表示されない場合は、macOSのアクセス許可を確認し、アプリを再起動してください。")
-                Button("アクセス設定…") {
-                  if let url = URL(
-                    string:
-                      "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
-                  {
-                    NSWorkspace.shared.open(url)
-                  }
+        Button("ヘルプ") { showsHelp.toggle() }
+          .popover(isPresented: $showsHelp) {
+            VStack(alignment: .leading, spacing: 12) {
+              Text("AI利用枠の取得").font(.headline)
+              Text("ai-usageの設定と認証情報を使います。Chromeのアカウントが表示されない場合は、macOSのアクセス許可を確認し、アプリを再起動してください。")
+              Button("アクセス設定…") {
+                if let url = URL(
+                  string:
+                    "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")
+                {
+                  NSWorkspace.shared.open(url)
                 }
-              }.padding(16).frame(width: 320)
-            }
-          Button("更新") { model.refreshUsage() }.keyboardShortcut("r", modifiers: .command).disabled(
-            model.isLoading)
-        } else {
-          Button(copied ? "コピーしました" : "Markdownをコピー") {
-            guard model.canCopyMarkdown else { return }
-            NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(model.markdownText, forType: .string)
-          }.keyboardShortcut("c", modifiers: [.command, .shift]).disabled(!model.canCopyMarkdown)
-        }
+              }
+            }.padding(16).frame(width: 320)
+          }
+        Button("更新") { model.refreshUsage() }.keyboardShortcut("r", modifiers: .command).disabled(
+          model.isLoading)
       }
-    }.padding(model.mode == .usage ? 16 : 20).frame(maxWidth: .infinity, maxHeight: .infinity)
-      .onChange(of: model.isActive) { _, active in urlFocused = active && model.mode == .markdown }
-      .onChange(of: model.mode) { _, mode in urlFocused = mode == .markdown }
-      .onAppear { urlFocused = model.mode == .markdown }
-      .onChange(of: model.markdownText) { _, _ in copied = false }
-      .onChange(of: model.isLoading) { _, _ in copied = false }
+    }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
   }
   private var usageView: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -157,28 +131,6 @@ private struct EmbeddedToolsView: View {
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity)
     }
-  }
-  private var markdownView: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      HStack {
-        TextField("https://example.com/article", text: $model.urlInput)
-          .textFieldStyle(.roundedBorder).accessibilityLabel("変換するページのURL").focused($urlFocused)
-          .disabled(model.isLoading).onSubmit { if !model.isLoading { model.fetchMarkdown() } }
-        Button("取得") { model.fetchMarkdown() }.disabled(model.isLoading)
-      }
-      if let document = model.document {
-        Text(document.title ?? "取得したMarkdown").font(.headline).lineLimit(1)
-        Text(document.final_url).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-          .textSelection(.enabled)
-      } else {
-        Text("ChromeまたはChromiumでページを読み込み、Markdownに変換します。")
-          .font(.caption).foregroundStyle(.secondary)
-      }
-      TextEditor(text: $model.markdownText).font(.system(.body, design: .monospaced))
-        .accessibilityLabel("Markdownのプレビュー")
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color(nsColor: .separatorColor)))
-        .disabled(model.document == nil || model.isLoading)
-    }.frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 

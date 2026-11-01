@@ -96,7 +96,6 @@ struct IgniteroApp: App {
       .keyboardShortcut("o")
 
       Button("AI利用枠…") { sharedCoordinator.menuBarActions.onShowAIUsage?() }
-      Button("WebページをMarkdownでコピー…") { sharedCoordinator.menuBarActions.onConvertMarkdown?() }
 
       Button("画面の文字を読み取り…") {
         sharedCoordinator.menuBarActions.onCaptureText?()

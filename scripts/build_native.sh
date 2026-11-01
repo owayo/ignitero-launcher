@@ -4,19 +4,18 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OCR_SOURCE="${OCRUS_SOURCE_DIR:-$ROOT/Native/ocrus}"
 AI_SOURCE="${AI_USAGE_SOURCE_DIR:-$ROOT/Native/ai-usage}"
-MD_SOURCE="${GET_MD_SOURCE_DIR:-$ROOT/Native/get-md}"
 WORK="$ROOT/.build/native-tools"
 OUTPUT="$ROOT/Native/IgniteroNative.xcframework"
-for source in "$OCR_SOURCE" "$AI_SOURCE" "$MD_SOURCE"; do
+for source in "$OCR_SOURCE" "$AI_SOURCE"; do
   test -f "$source/Cargo.toml" || { echo 'Initialize the Native submodules first.' >&2; exit 1; }
 done
 mkdir -p "$WORK/src"
 cmp -s "$ROOT/Native/LauncherBridge/src/lib.rs" "$WORK/src/lib.rs" || cp "$ROOT/Native/LauncherBridge/src/lib.rs" "$WORK/src/lib.rs"
-/usr/bin/python3 - "$ROOT" "$WORK" "$OCR_SOURCE" "$AI_SOURCE" "$MD_SOURCE" <<'PY'
+/usr/bin/python3 - "$ROOT" "$WORK" "$OCR_SOURCE" "$AI_SOURCE" <<'PY'
 import json, pathlib, sys
-root, work, ocr, ai, md = map(pathlib.Path, sys.argv[1:])
+root, work, ocr, ai = map(pathlib.Path, sys.argv[1:])
 text = (root/'Native/LauncherBridge/Cargo.toml').read_text()
-for before, after in [('../ocrus/crates/ocrus-ffi', ocr/'crates/ocrus-ffi'), ('../ai-usage', ai), ('../get-md', md)]:
+for before, after in [('../ocrus/crates/ocrus-ffi', ocr/'crates/ocrus-ffi'), ('../ai-usage', ai)]:
     text = text.replace(json.dumps(before), json.dumps(str(after.resolve())))
 manifest = work/'Cargo.toml'
 if not manifest.exists() or manifest.read_text() != text: manifest.write_text(text)

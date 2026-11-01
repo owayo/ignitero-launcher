@@ -7,56 +7,34 @@ import Testing
 @Suite("Embedded launcher tools", .timeLimit(.minutes(1)))
 @MainActor
 struct EmbeddedToolsTests {
-  @Test func actionQueriesPreserveTheEntireURL() {
+  @Test func aiUsageQueriesShowTheAction() {
     let model = LauncherViewModel()
     for query in ["ai", "AI usage", "利用枠", "AI利用枠"] {
       model.searchQuery = query
       model.updateSearch()
       #expect(model.searchResults.first?.kind == .aiUsage)
     }
-    let url =
-      "https://example.com/Case/" + String(repeating: "AbC", count: 40) + "?Token=AbC+%2F&x=Y"
-    model.searchQuery = "MD \(url)"
-    model.updateSearch()
-    #expect(model.searchResults.first?.kind == .markdown)
-    #expect(model.searchResults.first?.path == url)
-    #expect(model.handleSpecialKey(.right, modifiers: []) == nil)
-    model.searchQuery = "md"
-    model.updateSearch()
-    #expect(model.searchResults.first?.kind == .markdown)
-    #expect(model.searchResults.first?.path == "")
   }
-  @Test func onlyHTTPURLsWithoutCredentialsAreAccepted() {
-    #expect(
-      MarkdownInput.validatedURL(" https://example.com/Case?X=AbC+%2f ")
-        == "https://example.com/Case?X=AbC+%2f")
-    #expect(
-      MarkdownInput.validatedURL("https://example.com/日本語?Q=AbC")
-        == "https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E?Q=AbC")
-    #expect(MarkdownInput.validatedURL("https://例え.テスト/記事") != nil)
-    for value in [
-      "file:///tmp/a", "javascript:alert(1)", "example.com", "https://user:pass@example.com",
-      "https://exa mple.com", "http://",
-    ] {
-      #expect(MarkdownInput.validatedURL(value) == nil)
-    }
-  }
-  @Test func inactiveToolsCannotStartRequestsOrDismissAnotherPicker() async {
+  @Test func inactiveToolsCannotStartRequestsOrDismissAnotherPicker() async throws {
     let service = ControlledToolsService()
     let model = EmbeddedToolsModel(service: service)
     var events: [Bool] = []
     model.onActivityChanged = { events.append($0) }
     model.close()
-    #expect(events.isEmpty)
-    model.openMarkdown()
-    model.close()
-    model.close()
-    model.urlInput = "https://example.com"
-    model.fetchMarkdown()
     model.refreshUsage()
-    #expect(events == [true, false])
+    #expect(events.isEmpty)
     #expect(await service.callCount == 0)
-    #expect(!model.canCopyMarkdown)
+    model.openUsage()
+    await service.waitForCalls(1)
+    let request = model.request
+    model.close()
+    model.close()
+    model.refreshUsage()
+    await service.finishUsage(0, .success(try fixture()))
+    await request?.value
+    #expect(events == [true, false])
+    #expect(await service.callCount == 1)
+    #expect(model.usage == nil)
   }
   @Test func nullAndZeroUsageRemainDistinct() throws {
     let snapshot = try fixture()
@@ -71,52 +49,46 @@ struct EmbeddedToolsTests {
     #expect(snapshot.report.accounts[1].ok == false)
     #expect(snapshot.report.accounts[1].error == "Session expired")
   }
-  @Test func closeAndReplacementRejectLateMarkdownResults() async throws {
+  @Test func closeAndReplacementRejectLateUsageResults() async throws {
     let service = ControlledToolsService()
     let model = EmbeddedToolsModel(service: service)
-    model.openMarkdown(url: "https://example.com/Old")
+    let snapshot = try fixture()
+    model.openUsage()
     await service.waitForCalls(1)
     let oldRequest = model.request
-    model.openMarkdown(url: "https://example.com/New")
+    model.openUsage()
     await service.waitForCalls(2)
-    await service.finishMarkdown(1, text: "new")
+    await service.finishUsage(1, .failure(EmbeddedToolsError.failure("new")))
     await model.waitForIdle()
-    #expect(model.markdownText == "new")
-    await service.finishMarkdown(0, text: "old")
+    #expect(model.errorMessage == "new")
+    await service.finishUsage(0, .success(snapshot))
     await oldRequest?.value
-    #expect(model.markdownText == "new")
-    model.openMarkdown(url: "https://example.com/Closed")
+    #expect(model.usage == nil)
+    #expect(model.errorMessage == "new")
+    model.openUsage()
     await service.waitForCalls(3)
     let closingRequest = model.request
     model.close()
-    await service.finishMarkdown(2, text: "closed")
+    await service.finishUsage(2, .success(snapshot))
     await closingRequest?.value
     #expect(model.isActive == false)
-    #expect(model.markdownText.isEmpty)
-    #expect(!model.canCopyMarkdown)
+    #expect(model.isLoading == false)
+    #expect(model.usage == nil)
   }
   @Test func failedRefreshRetainsPreviousUsage() async throws {
     let service = ControlledToolsService()
     let model = EmbeddedToolsModel(service: service)
     model.openUsage()
     await service.waitForCalls(1)
-    await service.finishUsage(.success(try fixture()))
+    await service.finishUsage(0, .success(try fixture()))
     await model.waitForIdle()
     model.refreshUsage()
     await service.waitForCalls(2)
-    await service.finishUsage(.failure(EmbeddedToolsError.failure("offline")))
+    await service.finishUsage(1, .failure(EmbeddedToolsError.failure("offline")))
     await model.waitForIdle()
     #expect(model.usage?.report.accounts.count == 2)
     #expect(model.errorMessage == "offline")
     #expect(await service.refreshes == [false, true])
-  }
-  @Test func invalidURLDoesNotCallTheServiceOrLeaveCopyableText() async {
-    let service = ControlledToolsService()
-    let model = EmbeddedToolsModel(service: service)
-    model.openMarkdown(url: "file:///tmp/a")
-    #expect(await service.callCount == 0)
-    #expect(!model.errorMessage.isEmpty)
-    #expect(!model.canCopyMarkdown)
   }
 
   private func fixture() throws -> AIUsageSnapshot {
@@ -133,17 +105,10 @@ private actor ControlledToolsService: EmbeddedToolsServing {
   var refreshes: [Bool] = []
   private var calls: [(Int, CheckedContinuation<Void, Never>)] = []
   private var usageCalls: [CheckedContinuation<AIUsageSnapshot, any Error>] = []
-  private var markdownCalls: [CheckedContinuation<MarkdownDocument, any Error>] = []
   func usage(refresh: Bool) async throws -> AIUsageSnapshot {
     refreshes.append(refresh)
     return try await withCheckedThrowingContinuation { continuation in
       usageCalls.append(continuation)
-      recordCall()
-    }
-  }
-  func markdown(url: String) async throws -> MarkdownDocument {
-    try await withCheckedThrowingContinuation { continuation in
-      markdownCalls.append(continuation)
       recordCall()
     }
   }
@@ -157,13 +122,9 @@ private actor ControlledToolsService: EmbeddedToolsServing {
     if callCount >= count { return }
     await withCheckedContinuation { calls.append((count, $0)) }
   }
-  func finishUsage(_ result: Result<AIUsageSnapshot, any Error>) {
-    usageCalls.removeFirst().resume(with: result)
-  }
-  func finishMarkdown(_ index: Int, text: String) {
-    markdownCalls[index].resume(
-      returning: MarkdownDocument(
-        markdown: text, url: "https://example.com", final_url: "https://example.com", title: nil))
+  /// 0 から数えて `index` 番目の要求を終える。要求の順番とは関係なく終えられる。
+  func finishUsage(_ index: Int, _ result: Result<AIUsageSnapshot, any Error>) {
+    usageCalls[index].resume(with: result)
   }
 }
 

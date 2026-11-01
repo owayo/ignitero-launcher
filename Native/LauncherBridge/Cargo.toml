@@ -8,7 +8,6 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 ocrus-ffi = { path = "../ocrus/crates/ocrus-ffi", features = ["accelerate"] }
 ai-usage = { path = "../ai-usage", default-features = false }
-get-md = { path = "../get-md" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros", "sync"] }

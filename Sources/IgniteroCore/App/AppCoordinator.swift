@@ -245,7 +245,6 @@ public final class AppCoordinator {
       await self?.rebuildCacheAndReload()
     }
     menuBarActions.onShowAIUsage = { [weak self] in self?.showAIUsage() }
-    menuBarActions.onConvertMarkdown = { [weak self] in self?.showMarkdown() }
     menuBarActions.onCaptureText = { [weak self] in self?.startOCR() }
 
     wm.onShowLauncher = { [weak self] in
@@ -384,9 +383,6 @@ public final class AppCoordinator {
     case .aiUsage:
       showAIUsage()
       return
-    case .markdown:
-      showMarkdown(url: result.path)
-      return
     case .ocr:
       startOCR()
       return
@@ -448,7 +444,7 @@ public final class AppCoordinator {
               terminal: terminal
             )
           }
-        case .webSearch, .emoji, .colorPicker, .ocr, .aiUsage, .markdown:
+        case .webSearch, .emoji, .colorPicker, .ocr, .aiUsage:
           break
         }
       } catch {
@@ -554,11 +550,6 @@ public final class AppCoordinator {
   public func showAIUsage() {
     prepareEmbeddedTools()
     embeddedToolsCoordinator.showUsage()
-  }
-
-  public func showMarkdown(url: String = "") {
-    prepareEmbeddedTools()
-    embeddedToolsCoordinator.showMarkdown(url: url)
   }
 
   private func prepareEmbeddedTools() {

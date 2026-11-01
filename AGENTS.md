@@ -2,18 +2,20 @@
 
 macOS向けメニューバー常駐型ランチャーアプリケーション。Swift 6.2 以上 + SwiftUI + AppKit で構築。macOS 26+ ネイティブ。
 
-## AI利用枠とMarkdown取得
+## AI利用枠
 
-`ai` はAI利用枠、`md URL` はMarkdownのプレビューとコピーを開く。
+`ai` はAI利用枠を開く。
 `EmbeddedToolsModel` が要求IDとキャンセルを管理し、閉じた後や次の要求へ古い結果を反映しない。
 `EmbeddedToolsCoordinator` と `WindowManager` でピッカー状態を共有する。
-URLはコマンド部分だけを判定し、パス・クエリの大文字小文字を変更しない。
 
-`Native/ai-usage` と `Native/get-md` のRustライブラリAPIを呼び、CLI自体は起動しない。
-Chromeによる描画はget-mdの既存方式を使う。認証・共有キャッシュはai-usageと共通。
-`Native/LauncherBridge` がOCRと両ツールを1つの `IgniteroNative` XCFrameworkへまとめ、
+`Native/ai-usage` のRustライブラリAPIを呼び、CLI自体は起動しない。認証・共有キャッシュはai-usageと共通。
+`Native/LauncherBridge` がOCRとai-usageを1つの `IgniteroNative` XCFrameworkへまとめ、
 SQLiteは同梱せずシステム版に揃える。`make native` が依存ツールと生成物を準備する。
 `IGNITERO_NATIVE_TESTS=1 make native` はホスト向けのC ABI契約テストも実行する。
+
+WebページをMarkdownへ変換するget-md連携 (`md URL`・メニュー項目・`Native/get-md`) は2026-11-01に削除した。
+C ABIの `kind` は1 (AI利用枠) だけを受け付け、旧Markdown取得の2を含むほかの値は開始前に拒否する。
+Swiftからの拒否は `EmbeddedToolsIntegrationTests` が確かめる。
 
 AI利用枠の色分けは ai-usage (`render/palette.rs`・`reset.rs`・`manual_resets.rs`) と同じ規則にする。
 判定は `AIUsageStyle.swift` (使用率60/80/90%、周期ごとの残り時間のしきい値、手動リセットの集計と7日未満の期限)、

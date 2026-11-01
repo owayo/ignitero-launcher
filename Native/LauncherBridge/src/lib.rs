@@ -10,8 +10,9 @@ use std::sync::{
 #[cfg(test)]
 use std::time::Duration;
 
+/// The only supported job kind: collect AI usage through ai-usage.
+const USAGE: u32 = 1;
 static USAGE_BUSY: AtomicBool = AtomicBool::new(false);
-static MARKDOWN_BUSY: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 
 #[derive(Deserialize)]
@@ -19,11 +20,9 @@ static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
 struct Request {
     #[serde(default)]
     refresh: bool,
-    url: Option<String>,
 }
 struct State {
     cancelled: AtomicBool,
-    markdown_cancel: get_md::embedding::Cancellation,
     result: Mutex<Option<String>>,
     taken: AtomicBool,
 }
@@ -37,48 +36,44 @@ impl Drop for BusyGuard {
     }
 }
 
+fn busy_flag(kind: u32) -> Option<&'static AtomicBool> {
+    match kind {
+        USAGE => Some(&USAGE_BUSY),
+        _ => None,
+    }
+}
 fn cancelled(state: &State) -> bool {
     state.cancelled.load(Ordering::Relaxed)
 }
-fn execute(kind: u32, request: Request, state: &State) -> Result<serde_json::Value, String> {
+fn collect_usage(request: Request, state: &State) -> Result<serde_json::Value, String> {
     if cancelled(state) {
         return Err("処理を中止しました。".into());
     }
-    if kind == 1 {
-        let runtime = if let Some(runtime) = RUNTIME.get() {
-            runtime
-        } else {
-            let candidate = tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(4)
-                .enable_all()
-                .build()
-                .map_err(|e| e.to_string())?;
-            let _ = RUNTIME.set(candidate);
-            RUNTIME
-                .get()
-                .ok_or("利用枠の取得を開始できませんでした。")?
-        };
-        // Do not drop collection mid-refresh/cache write on user cancellation.
-        // The provider/lock deadlines remain owned by ai-usage; retain busy until
-        // collection has finished, then discard a cancelled result.
-        runtime.block_on(finish_collection(state, async {
-            ai_usage::embedding::collect(ai_usage::embedding::CollectOptions {
-                refresh: request.refresh,
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| format!("{e:#}"))
-            .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
-        }))
+    let runtime = if let Some(runtime) = RUNTIME.get() {
+        runtime
     } else {
-        let options = get_md::embedding::FetchOptions::new(request.url.ok_or("URLがありません。")?);
-        let document = get_md::embedding::fetch(options, &state.markdown_cancel)
-            .map_err(|e| format!("{e:#}"))?;
-        if document.markdown.len() > 2 * 1024 * 1024 {
-            return Err("ページが大きすぎます。別のURLを指定してください。".into());
-        }
-        serde_json::to_value(document).map_err(|e| e.to_string())
-    }
+        let candidate = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let _ = RUNTIME.set(candidate);
+        RUNTIME
+            .get()
+            .ok_or("利用枠の取得を開始できませんでした。")?
+    };
+    // Do not drop collection mid-refresh/cache write on user cancellation.
+    // The provider/lock deadlines remain owned by ai-usage; retain busy until
+    // collection has finished, then discard a cancelled result.
+    runtime.block_on(finish_collection(state, async {
+        ai_usage::embedding::collect(ai_usage::embedding::CollectOptions {
+            refresh: request.refresh,
+            ..Default::default()
+        })
+        .await
+        .map_err(|e| format!("{e:#}"))
+        .and_then(|v| serde_json::to_value(v).map_err(|e| e.to_string()))
+    }))
 }
 
 async fn finish_collection<T>(
@@ -90,6 +85,39 @@ async fn finish_collection<T>(
         return Err("処理を中止しました。".into());
     }
     Ok(result)
+}
+
+/// Runs `work` on its own thread and keeps the result envelope until it is polled.
+/// `guard` releases the busy flag only after `work` has returned.
+fn spawn_worker(
+    kind: u32,
+    guard: BusyGuard,
+    work: impl FnOnce(&State) -> Result<serde_json::Value, String> + Send + 'static,
+) -> Result<*mut IgniteroJob, String> {
+    let state = Arc::new(State {
+        cancelled: AtomicBool::new(false),
+        result: Mutex::new(None),
+        taken: AtomicBool::new(false),
+    });
+    let worker = state.clone();
+    std::thread::Builder::new()
+        .name(format!("ignitero-tool-{kind}"))
+        .spawn(move || {
+            let _guard = guard;
+            let result = catch_unwind(AssertUnwindSafe(|| work(&worker))).unwrap_or_else(|_| {
+                Err("処理中にエラーが発生しました。もう一度お試しください。".into())
+            });
+            let envelope = match result {
+                Ok(data) => serde_json::json!({"schema_version":1,"data":data}),
+                Err(error) => serde_json::json!({"schema_version":1,"error":error}),
+            };
+            *worker
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(envelope.to_string());
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(Box::into_raw(Box::new(IgniteroJob { state })))
 }
 
 fn message(text: String) -> *mut c_char {
@@ -124,15 +152,8 @@ pub unsafe extern "C" fn ignitero_job_start(
         if text.len() > 16_384 {
             return Err("要求が長すぎます。".into());
         }
+        let busy = busy_flag(kind).ok_or("未対応の処理です。")?;
         let request: Request = serde_json::from_str(text).map_err(|_| "要求の形式が不正です。")?;
-        let busy = match kind {
-            1 => &USAGE_BUSY,
-            2 => &MARKDOWN_BUSY,
-            _ => return Err("未対応の処理です。".into()),
-        };
-        if kind == 2 && request.url.is_none() {
-            return Err("URLがありません。".into());
-        }
         if busy
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
@@ -142,34 +163,9 @@ pub unsafe extern "C" fn ignitero_job_start(
             }
             return Err("前の処理を終了しています。少し待ってからもう一度お試しください。".into());
         }
-        let guard = BusyGuard(busy);
-        let state = Arc::new(State {
-            cancelled: AtomicBool::new(false),
-            markdown_cancel: Default::default(),
-            result: Mutex::new(None),
-            taken: AtomicBool::new(false),
-        });
-        let worker = state.clone();
-        std::thread::Builder::new()
-            .name(format!("ignitero-tool-{kind}"))
-            .spawn(move || {
-                let _guard = guard;
-                let result = catch_unwind(AssertUnwindSafe(|| execute(kind, request, &worker)))
-                    .unwrap_or_else(|_| {
-                        Err("処理中にエラーが発生しました。もう一度お試しください。".into())
-                    });
-                let envelope = match result {
-                    Ok(data) => serde_json::json!({"schema_version":1,"data":data}),
-                    Err(error) => serde_json::json!({"schema_version":1,"error":error}),
-                };
-                *worker
-                    .result
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                    Some(envelope.to_string());
-            })
-            .map_err(|e| e.to_string())?;
-        Ok(Box::into_raw(Box::new(IgniteroJob { state })))
+        spawn_worker(kind, BusyGuard(busy), move |state| {
+            collect_usage(request, state)
+        })
     }));
     match result {
         Ok(Ok(job)) => {
@@ -233,7 +229,6 @@ pub unsafe extern "C" fn ignitero_job_poll(
 pub unsafe extern "C" fn ignitero_job_cancel(job: *mut IgniteroJob) {
     if let Some(job) = unsafe { job.as_ref() } {
         job.state.cancelled.store(true, Ordering::Relaxed);
-        job.state.markdown_cancel.cancel();
     }
 }
 /// # Safety
@@ -277,10 +272,9 @@ mod tests {
     }
     #[test]
     fn worker_errors_are_structured_and_results_are_taken_once() {
-        let request = CString::new(r#"{"url":"file:///tmp/page"}"#).unwrap();
-        let mut error = std::ptr::null_mut();
-        let job = unsafe { ignitero_job_start(2, request.as_ptr(), &mut 0, &mut error) };
-        assert!(!job.is_null());
+        // A flag of its own keeps this test independent of USAGE_BUSY.
+        static BUSY: AtomicBool = AtomicBool::new(true);
+        let job = spawn_worker(USAGE, BusyGuard(&BUSY), |_| Err("backend failed".into())).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut output = std::ptr::null_mut();
         while unsafe { ignitero_job_poll(job, &mut output) } == 0 {
@@ -290,13 +284,24 @@ mod tests {
         let value: serde_json::Value =
             serde_json::from_str(unsafe { CStr::from_ptr(output) }.to_str().unwrap()).unwrap();
         assert_eq!(value["schema_version"], 1);
-        assert!(value["error"].as_str().unwrap().contains("HTTP"));
+        assert_eq!(value["error"], "backend failed");
+        assert!(value.get("data").is_none());
         unsafe {
             ignitero_string_free(output);
             assert_eq!(ignitero_job_poll(job, &mut output), -1);
             assert!(output.is_null());
             ignitero_job_cancel(job);
             ignitero_job_free(job);
+        }
+        // The worker publishes the result before it returns and drops its guard, and
+        // freeing the handle does not join it, so the flag may clear a little later.
+        let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while BUSY.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < release_deadline,
+                "worker did not release busy"
+            );
+            std::thread::sleep(Duration::from_millis(1));
         }
     }
     #[test]
@@ -307,7 +312,6 @@ mod tests {
             .unwrap();
         let state = State {
             cancelled: AtomicBool::new(false),
-            markdown_cancel: Default::default(),
             result: Mutex::new(None),
             taken: AtomicBool::new(false),
         };
@@ -335,7 +339,7 @@ mod tests {
         let request = CString::new("{}").unwrap();
         let mut status = 0;
         let mut error = std::ptr::null_mut();
-        let job = unsafe { ignitero_job_start(1, request.as_ptr(), &mut status, &mut error) };
+        let job = unsafe { ignitero_job_start(USAGE, request.as_ptr(), &mut status, &mut error) };
         assert!(job.is_null());
         assert_eq!(status, 2);
         unsafe {
@@ -346,28 +350,29 @@ mod tests {
     fn invalid_request_never_starts_a_worker() {
         for (kind, text) in [
             (9, "{}"),
-            (1, "invalid"),
-            (2, "{}"),
-            (1, "{\"unexpected\":true}"),
+            (USAGE, "invalid"),
+            // Kind 2 was the removed Markdown fetch; its requests are now unsupported.
+            (2, r#"{"url":"https://example.com"}"#),
+            (USAGE, r#"{"url":"https://example.com"}"#),
+            (USAGE, "{\"unexpected\":true}"),
         ] {
             let text = CString::new(text).unwrap();
+            let mut status = 0;
             let mut error = std::ptr::null_mut();
-            let job = unsafe { ignitero_job_start(kind, text.as_ptr(), &mut 0, &mut error) };
+            let job = unsafe { ignitero_job_start(kind, text.as_ptr(), &mut status, &mut error) };
             assert!(job.is_null());
+            assert_eq!(status, 1);
             assert!(!error.is_null());
             unsafe {
                 ignitero_string_free(error);
             }
         }
+        assert_eq!(ignitero_job_busy(2), -1);
     }
 }
 
 /// Whether a previous worker of this kind is still releasing its resources.
 #[unsafe(no_mangle)]
 pub extern "C" fn ignitero_job_busy(kind: u32) -> i32 {
-    match kind {
-        1 => i32::from(USAGE_BUSY.load(Ordering::Acquire)),
-        2 => i32::from(MARKDOWN_BUSY.load(Ordering::Acquire)),
-        _ => -1,
-    }
+    busy_flag(kind).map_or(-1, |busy| i32::from(busy.load(Ordering::Acquire)))
 }

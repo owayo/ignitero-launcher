@@ -14,7 +14,6 @@ ENTITLEMENTS := Resources/$(APP_NAME).entitlements
 RELEASE_SWIFT_FLAGS := -Xswiftc -Onone
 OCRUS_SOURCE_DIR ?= $(CURDIR)/Native/ocrus
 AI_USAGE_SOURCE_DIR ?= $(CURDIR)/Native/ai-usage
-GET_MD_SOURCE_DIR ?= $(CURDIR)/Native/get-md
 OCRUS_MODEL_DIR ?= $(HOME)/.ocrus/models
 # AI 利用枠のプロバイダーロゴ (第三者のブランドの SVG) を取得して置く場所。リポジトリには
 # 入れず、scripts/setup_provider_logos.py が lock の SHA-256 と照合してから使う。
@@ -83,7 +82,7 @@ PROVIDER_LOGO_FILES := \
 
 native:
 	@test -f "$(OCRUS_SOURCE_DIR)/scripts/build-xcframework.sh" || { echo 'Run git submodule update --init --recursive first.' >&2; exit 1; }
-	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" AI_USAGE_SOURCE_DIR="$(AI_USAGE_SOURCE_DIR)" GET_MD_SOURCE_DIR="$(GET_MD_SOURCE_DIR)" bash scripts/build_native.sh
+	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" AI_USAGE_SOURCE_DIR="$(AI_USAGE_SOURCE_DIR)" bash scripts/build_native.sh
 
 setup-ocr-models:
 	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" OCRUS_MODEL_DIR="$(OCRUS_MODEL_DIR)" $(RUN) python3 scripts/setup_ocr_models.py
@@ -121,7 +120,6 @@ bundle: build
 	@cp "$(OCRUS_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/LICENSE-OCRus.txt"
 	@cp Resources/LICENSE-PaddleOCR.txt "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/"
 	@cp "$(AI_USAGE_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/LICENSE-ai-usage.txt"
-	@cp "$(GET_MD_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/LICENSE-get-md.txt"
 	@# 署名より前に置く (署名の後に足すと seal が壊れる)。
 	@$(RUN) python3 scripts/setup_provider_logos.py --cache-dir "$(PROVIDER_LOGO_CACHE_DIR)" --dest "$(BUNDLE_PROVIDER_LOGO_DIR)"
 	@# リソースバンドルは Contents/Resources にのみ置く。ResourceBundle.resolve(named:)
@@ -229,7 +227,6 @@ dev: build-debug
 	@cp "$(OCRUS_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/LICENSE-OCRus.txt"
 	@cp Resources/LICENSE-PaddleOCR.txt "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/"
 	@cp "$(AI_USAGE_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/LICENSE-ai-usage.txt"
-	@cp "$(GET_MD_SOURCE_DIR)/LICENSE" "$(BUNDLE_DIR)/Contents/Resources/LICENSE-get-md.txt"
 	@$(RUN) python3 scripts/setup_provider_logos.py --cache-dir "$(PROVIDER_LOGO_CACHE_DIR)" --dest "$(BUNDLE_PROVIDER_LOGO_DIR)"
 	@# 配置方針は bundle ターゲットと同じ (Contents/Resources のみ)。
 	@for b in $(BUILD_DIR)/debug/*.bundle; do \

@@ -11,10 +11,6 @@ public final class EmbeddedToolsCoordinator {
     model.openUsage()
     present()
   }
-  public func showMarkdown(url: String = "") {
-    model.openMarkdown(url: url)
-    present()
-  }
   public func close() {
     model.close()
     panel?.orderOut(nil)

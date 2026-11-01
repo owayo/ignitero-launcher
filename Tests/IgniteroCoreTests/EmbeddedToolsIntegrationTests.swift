@@ -1,74 +1,53 @@
 import Foundation
-import Network
-import Synchronization
 import Testing
 
 @testable import IgniteroCore
 
-@Suite("Embedded tools native integration", .serialized, .timeLimit(.minutes(2)))
+/// C ABI の結果が Swift へ届く経路を確かめる。開始時の拒否は実際に ABI を呼び、
+/// poll で受け取る結果の封筒は固定の JSON で確かめる。どちらも ai-usage の設定や認証情報には触れない。
+@Suite("Embedded tools native integration", .timeLimit(.minutes(1)))
 struct EmbeddedToolsIntegrationTests {
-  @Test(.enabled(if: ProcessInfo.processInfo.environment["IGNITERO_TOOLS_INTEGRATION"] == "1"))
-  func markdownUsesTheNativeBridgeAndSystemChrome() async throws {
-    let server = try HTTPPageFixture()
-    let url = try await server.start()
-    let result = try await EmbeddedToolsService().markdown(url: url)
-    #expect(result.title == "Native Markdown")
-    #expect(result.markdown.contains("# Native document"))
-    #expect(result.markdown.contains("Rendered content"))
-    #expect(!result.markdown.contains("Hidden content"))
-    #expect(result.markdown.contains("/Case?X=AbC"))
-    #expect(result.final_url == url)
-  }
-  @Test(.enabled(if: ProcessInfo.processInfo.environment["IGNITERO_TOOLS_INTEGRATION"] == "1"))
-  func backendErrorsCrossTheABIWithoutLaunchingChrome() async {
-    await #expect(throws: (any Error).self) {
-      _ = try await EmbeddedToolsService().markdown(url: "file:///tmp/page")
+  @Test func unsupportedKindsAreRejectedAcrossTheABI() async {
+    // kind 2 は削除した Markdown 取得。同じ要求を送っても開始されない。
+    do {
+      let _: AIUsageSnapshot = try await EmbeddedToolsService.run(
+        kind: 2, request: ["url": "https://example.com"])
+      Issue.record("kind 2 は拒否されるべき")
+    } catch EmbeddedToolsError.failure(let message) {
+      #expect(message == "未対応の処理です。")
+    } catch {
+      Issue.record("想定外のエラー: \(error)")
     }
   }
-}
+  @Test func resultEnvelopesFollowTheABIContract() throws {
+    // Rust 側のテストも同じ封筒を ai-usage の Report として読む。
+    let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+      .appendingPathComponent("Fixtures/EmbeddedTools.json")
+    let snapshot: AIUsageSnapshot = try EmbeddedToolsService.decodeResult(
+      Data(contentsOf: fixture))
+    #expect(snapshot.report.accounts.count == 2)
 
-private final class HTTPPageFixture: @unchecked Sendable {
-  private let listener: NWListener
-  private let queue = DispatchQueue(label: "tools-http-fixture")
-  init() throws {
-    let parameters = NWParameters.tcp
-    parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: .any)
-    listener = try NWListener(using: parameters)
-    let body =
-      "<html><head><title>Native Markdown</title></head><body><h1>Native document</h1><p hidden>Hidden content</p><a href='/Case?X=AbC'>Case link</a><script>document.body.insertAdjacentHTML('beforeend','<p>Rendered content</p>')</script></body></html>"
-    let response = Data(
-      "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        .utf8)
-    let connectionQueue = queue
-    listener.newConnectionHandler = { connection in
-      connection.start(queue: connectionQueue)
-      connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) { _, _, _, _ in
-        connection.send(
-          content: response, completion: .contentProcessed { _ in connection.cancel() })
+    guard case .failure(let message)? = decodeError(#"{"schema_version":1,"error":"offline"}"#)
+    else {
+      Issue.record("エラーの封筒は failure になるべき")
+      return
+    }
+    #expect(message == "offline")
+    // 版が違えば、error が入っていてもその文言は信用しない。
+    for json in [#"{"schema_version":2,"error":"offline"}"#, #"{"schema_version":1}"#] {
+      guard case .invalidResponse? = decodeError(json) else {
+        Issue.record("\(json) は invalidResponse になるべき")
+        continue
       }
     }
   }
-  deinit { listener.cancel() }
-  func start() async throws -> String {
-    let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
-      let ready = Mutex<CheckedContinuation<UInt16, any Error>?>(continuation)
-      listener.stateUpdateHandler = { [listener] state in
-        let result: Result<UInt16, any Error>
-        switch state {
-        case .ready:
-          guard let port = listener.port?.rawValue else { return }
-          result = .success(port)
-        case .failed(let error): result = .failure(error)
-        default: return
-        }
-        ready.withLock { continuation in
-          continuation?.resume(with: result)
-          continuation = nil
-        }
-        listener.stateUpdateHandler = nil
-      }
-      listener.start(queue: queue)
+
+  private func decodeError(_ json: String) -> EmbeddedToolsError? {
+    do {
+      let _: AIUsageSnapshot = try EmbeddedToolsService.decodeResult(Data(json.utf8))
+      return nil
+    } catch {
+      return error as? EmbeddedToolsError
     }
-    return "http://127.0.0.1:\(port)/"
   }
 }

@@ -55,16 +55,9 @@ public struct AIUsageReset: Decodable, Sendable {
   public let expires_at: String?
   public let paused: Bool?
 }
-public struct MarkdownDocument: Decodable, Sendable {
-  public let markdown: String
-  public let url: String
-  public let final_url: String
-  public let title: String?
-}
 
 public protocol EmbeddedToolsServing: Sendable {
   func usage(refresh: Bool) async throws -> AIUsageSnapshot
-  func markdown(url: String) async throws -> MarkdownDocument
 }
 public enum EmbeddedToolsError: LocalizedError, Sendable {
   case failure(String)
@@ -84,17 +77,23 @@ public struct EmbeddedToolsService: EmbeddedToolsServing {
   public func usage(refresh: Bool) async throws -> AIUsageSnapshot {
     try await Self.run(kind: 1, request: ["refresh": refresh])
   }
-  public func markdown(url: String) async throws -> MarkdownDocument {
-    try await Self.run(kind: 2, request: ["url": url])
-  }
   private struct Envelope<T: Decodable & Sendable>: Decodable, Sendable {
     let schema_version: Int
     let data: T?
     let error: String?
   }
-  /// Polling yields to Swift's scheduler; the Rust worker owns blocking IO and Chrome.
+  /// Reads the result envelope returned by `ignitero_job_poll` (see ignitero_tools.h).
+  static func decodeResult<T: Decodable & Sendable>(_ data: Data) throws -> T {
+    let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
+    guard envelope.schema_version == 1 else { throw EmbeddedToolsError.invalidResponse }
+    if let error = envelope.error { throw EmbeddedToolsError.failure(error) }
+    guard let value = envelope.data else { throw EmbeddedToolsError.invalidResponse }
+    return value
+  }
+  /// Polling yields to Swift's scheduler; the Rust worker owns blocking IO.
+  /// Internal (not private) so tests can check how ABI errors reach Swift.
   @concurrent
-  private static func run<T: Decodable & Sendable, R: Encodable & Sendable>(
+  static func run<T: Decodable & Sendable, R: Encodable & Sendable>(
     kind: UInt32, request: R
   ) async throws -> T {
     let payload = String(decoding: try JSONEncoder().encode(request), as: UTF8.self)
@@ -112,10 +111,7 @@ public struct EmbeddedToolsService: EmbeddedToolsServing {
       while true {
         try Task.checkCancellation()
         if let data = try job.poll() {
-          let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
-          guard envelope.schema_version == 1 else { throw EmbeddedToolsError.invalidResponse }
-          if let error = envelope.error { throw EmbeddedToolsError.failure(error) }
-          guard let value = envelope.data else { throw EmbeddedToolsError.invalidResponse }
+          let value: T = try Self.decodeResult(data)
           try Task.checkCancellation()
           return value
         }
