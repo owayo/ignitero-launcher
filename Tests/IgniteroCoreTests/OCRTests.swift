@@ -38,6 +38,40 @@ struct OCRGeometryTests {
     }
   }
 
+  @Test func reverseDragsKeepTheSamePixelBounds() {
+    let screen = CGSize(width: 100, height: 80)
+    let image = CGSize(width: 150, height: 100)
+    let expected = CGRect(x: 15, y: 25, width: 30, height: 25)
+    // 左上以外からドラッグしても、同じ領域を同じ画素範囲へ変換する。
+    for selection in [
+      CGRect(x: 10, y: 20, width: 20, height: 20),
+      CGRect(x: 30, y: 20, width: -20, height: 20),
+      CGRect(x: 10, y: 40, width: 20, height: -20),
+      CGRect(x: 30, y: 40, width: -20, height: -20),
+    ] {
+      #expect(
+        OCRSelectionGeometry.pixelRect(
+          selection: selection, screenSize: screen, imageSize: image) == expected)
+    }
+  }
+
+  @Test func minimumSelectionSizeIsCheckedAfterClipping() {
+    let size = CGSize(width: 100, height: 100)
+    #expect(
+      OCRSelectionGeometry.pixelRect(
+        selection: CGRect(x: 96, y: 96, width: 10, height: 10),
+        screenSize: size, imageSize: size) == CGRect(x: 96, y: 96, width: 4, height: 4))
+    // 画面外を切り落とした結果が 4pt 未満なら、元の選択が大きくても認識へ渡さない。
+    for selection in [
+      CGRect(x: 96.25, y: 90, width: 10, height: 10),
+      CGRect(x: 90, y: 96.25, width: 10, height: 10),
+    ] {
+      #expect(
+        OCRSelectionGeometry.pixelRect(
+          selection: selection, screenSize: size, imageSize: size) == nil)
+    }
+  }
+
   @Test func resultRetainsUnicodeAndLineBreaks() throws {
     let json =
       #"{"pages":[{"lines":[{"text":"日本語","confidence":0.9},{"text":"Error: test","confidence":0.8}]}]}"#
