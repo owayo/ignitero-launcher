@@ -355,12 +355,7 @@ public final class AppCoordinator {
       Self.logger.error("Failed to save selection history: \(error.localizedDescription)")
     }
 
-    // 設定を保存する
-    do {
-      try settingsManager.save()
-    } catch {
-      Self.logger.error("Failed to save settings: \(error.localizedDescription)")
-    }
+    // 設定は変更時に保存済み。終了時の再保存で、起動中の外部編集・削除を上書きしない。
 
     Self.logger.info("App coordinator shut down")
   }

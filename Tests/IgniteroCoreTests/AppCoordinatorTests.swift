@@ -452,8 +452,11 @@ struct AppCoordinatorLifecycleTests {
 
   @Test("shutdown() saves selection history")
   @MainActor
-  func shutdownSavesHistory() async {
-    let history = makeTempSelectionHistory()
+  func shutdownSavesHistory() async throws {
+    let path = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ignitero-shutdown-history-\(UUID().uuidString).json")
+    defer { try? FileManager.default.removeItem(at: path) }
+    let history = SelectionHistory(filePath: path.path)
     let coordinator = makeCoordinator(selectionHistory: history)
     await coordinator.start()
 
@@ -462,11 +465,44 @@ struct AppCoordinatorLifecycleTests {
 
     coordinator.shutdown()
 
-    // 保存確認のため再読み込み用インスタンスを作る
-    let reloaded = SelectionHistory(filePath: history.allEntries.isEmpty ? "" : "")
-    // ファイル保存時にクラッシュしないことを確認する
-    #expect(Bool(true))
-    _ = reloaded  // 未使用警告を避ける
+    let reloaded = SelectionHistory(filePath: path.path)
+    try reloaded.load()
+    #expect(reloaded.allEntries.count == 1)
+    let entry = try #require(reloaded.allEntries.first)
+    #expect(entry.keyword == "chrome")
+    #expect(entry.selectedPath == "/Applications/Chrome.app")
+    #expect(entry.count == 1)
+  }
+
+  @Test("終了時に外部で編集・削除した設定を上書きしない", arguments: [false, true])
+  @MainActor
+  func shutdownPreservesExternalSettingsChanges(deleted: Bool) async throws {
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ignitero-shutdown-settings-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = SettingsManager(configDirectory: directory)
+    try settings.save()
+    let coordinator = makeCoordinator(settingsManager: settings)
+    await coordinator.start()
+    defer { coordinator.shutdown() }
+
+    let path = directory.appendingPathComponent("settings.json")
+    var externalSettings = settings.settings
+    externalSettings.defaultTerminal = .warp
+    let externalData = try JSONEncoder().encode(externalSettings)
+    if deleted {
+      try FileManager.default.removeItem(at: path)
+    } else {
+      try externalData.write(to: path, options: .atomic)
+    }
+
+    coordinator.shutdown()
+
+    if deleted {
+      #expect(!FileManager.default.fileExists(atPath: path.path))
+    } else {
+      #expect(try Data(contentsOf: path) == externalData)
+    }
   }
 }
 
@@ -1486,7 +1522,10 @@ struct AppCoordinatorSettingsChangeTests {
   @Test("バナー dismiss が dismissedVersion として永続化される")
   @MainActor
   func bannerDismissPersistsDismissedVersion() async throws {
-    let settings = makeTempSettingsManager()
+    let directory = FileManager.default.temporaryDirectory
+      .appendingPathComponent("ignitero-dismiss-settings-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let settings = SettingsManager(configDirectory: directory)
     let coordinator = makeCoordinator(settingsManager: settings)
     await coordinator.start()
 
@@ -1494,6 +1533,10 @@ struct AppCoordinatorSettingsChangeTests {
     coordinator.launcherViewModel.dismissUpdateBanner(version: "99.0.0")
 
     #expect(settings.settings.updateCache?.dismissedVersion == "99.0.0")
+    // 終了時保存に頼らず、閉じた直後にファイルへ反映されていることを確認する。
+    let reloaded = SettingsManager(configDirectory: directory)
+    try reloaded.load()
+    #expect(reloaded.settings.updateCache?.dismissedVersion == "99.0.0")
   }
 
   @Test("再構築中の要求は再スキャンとして予約され、状態が固着しない")

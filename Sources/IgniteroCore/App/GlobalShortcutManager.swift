@@ -94,6 +94,8 @@ public final class GlobalShortcutManager {
 
   /// ショートカット変更通知の監視トークン
   private var shortcutChangeObserver: (any NSObjectProtocol)?
+  private let notificationCenter: NotificationCenter
+  private let shortcutProvider: () -> KeyboardShortcuts.Shortcut?
 
   /// C コールバックから MainActor にブリッジするための static 参照
   nonisolated(unsafe) private static weak var activeInstance: GlobalShortcutManager?
@@ -118,11 +120,18 @@ public final class GlobalShortcutManager {
   public init(
     windowManager: WindowManager,
     imeController: any IMEControlling,
-    debounceInterval: Duration = .milliseconds(300)
+    debounceInterval: Duration = .milliseconds(300),
+    notificationCenter: NotificationCenter = .default,
+    shortcutProvider: @escaping () -> KeyboardShortcuts.Shortcut? = {
+      KeyboardShortcuts.Name.toggleLauncher.shortcut
+        ?? KeyboardShortcuts.Name.toggleLauncher.initialShortcut
+    }
   ) {
     self.windowManager = windowManager
     self.imeController = imeController
     self.debounceInterval = debounceInterval
+    self.notificationCenter = notificationCenter
+    self.shortcutProvider = shortcutProvider
   }
 
   // MARK: - 静的コールバックの入口
@@ -140,10 +149,28 @@ public final class GlobalShortcutManager {
   public func setup() {
     Self.activeInstance = self
 
+    // 登録値が壊れている場合や Carbon の登録に失敗した場合も、設定変更から復旧できるようにする。
+    // OperationQueue.main と MainActor のエグゼキュータは同一とは限らないため、Task で渡す。
+    if shortcutChangeObserver == nil {
+      shortcutChangeObserver = notificationCenter.addObserver(
+        forName: .init("KeyboardShortcuts_shortcutByNameDidChange"),
+        object: nil,
+        queue: .main
+      ) { [weak self] notification in
+        guard
+          let name = notification.userInfo?["name"] as? KeyboardShortcuts.Name,
+          name == .toggleLauncher
+        else { return }
+        Task { @MainActor in
+          // teardown 後に届いた保留通知でホットキーを復活させない。
+          guard let self, self.shortcutChangeObserver != nil else { return }
+          self.reregister()
+        }
+      }
+    }
+
     // KeyboardShortcuts の設定からショートカットを取得
-    let shortcut =
-      KeyboardShortcuts.Name.toggleLauncher.shortcut
-      ?? KeyboardShortcuts.Name.toggleLauncher.initialShortcut
+    let shortcut = shortcutProvider()
 
     guard let shortcut else {
       Self.logger.error("No shortcut configured for toggleLauncher")
@@ -205,29 +232,12 @@ public final class GlobalShortcutManager {
     if regStatus != noErr {
       Self.logger.error("Failed to register Carbon hotkey: \(regStatus)")
     }
-
-    // ショートカット変更通知を監視
-    // OperationQueue.main は MainActor のエグゼキュータと一致する保証がないため、
-    // Task で MainActor に確実にディスパッチする。
-    shortcutChangeObserver = NotificationCenter.default.addObserver(
-      forName: .init("KeyboardShortcuts_shortcutByNameDidChange"),
-      object: nil,
-      queue: .main
-    ) { [weak self] notification in
-      guard
-        let name = notification.userInfo?["name"] as? KeyboardShortcuts.Name,
-        name == .toggleLauncher
-      else { return }
-      Task { @MainActor in
-        self?.reregister()
-      }
-    }
   }
 
   /// グローバルショートカットのハンドラを解除する。
   public func teardown() {
     if let observer = shortcutChangeObserver {
-      NotificationCenter.default.removeObserver(observer)
+      notificationCenter.removeObserver(observer)
       shortcutChangeObserver = nil
     }
     if let ref = carbonHotKeyRef {

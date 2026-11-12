@@ -1,3 +1,4 @@
+import Foundation
 import KeyboardShortcuts
 import Testing
 
@@ -203,6 +204,77 @@ struct GlobalShortcutManagerToggleIMETests {
     manager.handleShortcut()
     #expect(windowManager.isLauncherVisible == false)
     #expect(imeController.switchToASCIICallCount == 2)
+  }
+}
+
+// MARK: - 登録失敗からの復旧
+
+@Suite("GlobalShortcutManager 登録失敗からの復旧", .serialized)
+@MainActor
+struct GlobalShortcutRecoveryTests {
+  @Test("不正な保存値や未設定から設定変更で登録を再試行する", arguments: [false, true])
+  func correctedShortcutIsReloaded(wasMissing: Bool) async throws {
+    let center = NotificationCenter()
+    var providerCalls = 0
+    var shortcut: KeyboardShortcuts.Shortcut? =
+      wasMissing ? nil : .init(carbonKeyCode: -1, carbonModifiers: 0)
+    let manager = GlobalShortcutManager(
+      windowManager: WindowManager(), imeController: MockIMEController(),
+      notificationCenter: center,
+      shortcutProvider: {
+        providerCalls += 1
+        return shortcut
+      })
+    defer { manager.teardown() }
+    manager.setup()
+    #expect(providerCalls == 1)
+
+    // 実際の保存設定を変えず、専用の通知センターで設定変更を再現する。
+    shortcut = .init(.f19, modifiers: [.control, .option, .command])
+    center.post(
+      name: .init("KeyboardShortcuts_shortcutByNameDidChange"), object: nil,
+      userInfo: ["name": KeyboardShortcuts.Name.toggleLauncher])
+    let deadline = ContinuousClock.now + .seconds(10)
+    while providerCalls < 2, ContinuousClock.now < deadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    // SwiftPM のテストプロセスでは Carbon 登録が拒否されるため、設定の再取得を検証する。
+    #expect(providerCalls == 2)
+
+    shortcut = .init(carbonKeyCode: -1, carbonModifiers: 0)
+    center.post(
+      name: .init("KeyboardShortcuts_shortcutByNameDidChange"), object: nil,
+      userInfo: ["name": KeyboardShortcuts.Name.toggleLauncher])
+    let invalidDeadline = ContinuousClock.now + .seconds(10)
+    while providerCalls < 3, ContinuousClock.now < invalidDeadline {
+      try await Task.sleep(for: .milliseconds(10))
+    }
+    #expect(providerCalls == 3)
+  }
+
+  @Test("破棄後は設定変更通知で再登録しない")
+  func teardownStopsObservingChanges() async throws {
+    let center = NotificationCenter()
+    var providerCalls = 0
+    let manager = GlobalShortcutManager(
+      windowManager: WindowManager(), imeController: MockIMEController(),
+      notificationCenter: center,
+      shortcutProvider: {
+        providerCalls += 1
+        return .init(.f19, modifiers: [.control, .option, .command])
+      })
+    defer { manager.teardown() }
+    manager.setup()
+    center.post(
+      name: .init("KeyboardShortcuts_shortcutByNameDidChange"), object: nil,
+      userInfo: ["name": KeyboardShortcuts.Name.toggleLauncher])
+    manager.teardown()
+    center.post(
+      name: .init("KeyboardShortcuts_shortcutByNameDidChange"), object: nil,
+      userInfo: ["name": KeyboardShortcuts.Name.toggleLauncher])
+    // 破棄前に届いて次の MainActor タスクへ渡った通知も、破棄後は再登録しない。
+    try await Task.sleep(for: .milliseconds(50))
+    #expect(providerCalls == 1)
   }
 }
 
