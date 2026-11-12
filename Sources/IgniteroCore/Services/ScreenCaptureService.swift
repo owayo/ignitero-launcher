@@ -66,8 +66,8 @@ public struct ScreenCaptureService: OCRScreenCapturing {
 }
 
 public enum OCRSelectionGeometry {
-  /// Selection coordinates are display-local, with a top-left origin. Derive
-  /// scale from the actual snapshot; scaled displays need not have a 2x ratio.
+  /// 選択座標は各画面の左上を原点とする。拡大表示の倍率は 2 倍とは限らないため、
+  /// 実際に取得した画像の寸法から画素への倍率を求める。
   public static func pixelRect(selection: CGRect, screenSize: CGSize, imageSize: CGSize) -> CGRect?
   {
     guard screenSize.width > 0, screenSize.height > 0,

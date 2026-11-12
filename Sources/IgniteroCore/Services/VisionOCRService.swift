@@ -3,7 +3,7 @@ import CoreML
 import Foundation
 import Vision
 
-/// On-device macOS recognition; no additional model or runtime is required.
+/// macOS 標準の端末内文字認識。追加のモデルやランタイムは不要。
 public struct VisionOCRService: OCRRecognizing {
   public init() {}
 
@@ -18,8 +18,8 @@ public struct VisionOCRService: OCRRecognizing {
     request.automaticallyDetectsLanguage = true
     request.usesLanguageCorrection = true
     request.minimumTextHeightFraction = 0
-    // Keep first-use recognition independent of Neural Engine compilation.
-    // Prefer a supported GPU, with CPU as the fallback, for each stage.
+    // 初回認識が Neural Engine のコンパイルを待たないようにする。
+    // 各段階で対応する GPU を優先し、使えなければ CPU に切り替える。
     for (stage, devices) in request.supportedComputeStageDevices {
       let device =
         devices.first {

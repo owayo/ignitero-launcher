@@ -5,19 +5,19 @@
 extern "C" {
 #endif
 typedef struct IgniteroJob IgniteroJob;
-/* Version 1: kind 1 = {"refresh":false} (AI usage). Other kinds are rejected as invalid.
-   UTF-8 strings are NUL terminated. out_error must be non-NULL and initially NULL.
-   out_status is required: 0 started, 1 invalid/error, 2 busy.
-   Only one active job of each kind is allowed. No credentials enter this ABI. */
+/* 版 1: kind 1 = {"refresh":false}（AI 利用枠）。ほかの種別は不正な要求として拒否する。
+   UTF-8 文字列は NUL 終端とする。out_error は非 NULL とし、初期値を NULL にする。
+   out_status は必須。0 は開始、1 は不正な要求・エラー、2 は処理中を表す。
+   各種別で同時実行できる処理は 1 つ。この ABI に認証情報は渡さない。 */
 IgniteroJob *ignitero_job_start(uint32_t kind, const char *request, int32_t *out_status, char **out_error);
-/* 0 pending, 1 ready (owned UTF-8 JSON in out_json), -1 invalid/previously taken.
-   JSON envelope: {"schema_version":1,"data":...} or {"schema_version":1,"error":...}.
-   Poll/take calls on a handle must be serialized. */
+/* 0 は未完了、1 は完了（out_json に所有権付きの UTF-8 JSON）、-1 は不正・取得済み。
+   JSON 形式: {"schema_version":1,"data":...} または {"schema_version":1,"error":...}。
+   同じハンドルへのポーリング・結果取得は直列実行すること。 */
 int32_t ignitero_job_poll(IgniteroJob *job, char **out_json);
-/* 1 while a previous job of this kind is still finishing, 0 otherwise, -1 for unknown kinds. */
+/* 同種別の前回処理が終了中なら 1、それ以外は 0、未知の種別なら -1 を返す。 */
 int32_t ignitero_job_busy(uint32_t kind);
-/* cancel is thread-safe while the handle is alive. free cancels and returns without
-   joining the worker. Free exactly once, after every poll/cancel call has returned. */
+/* cancel はハンドルが有効な間、別スレッドから呼び出せる。free はキャンセル後、
+   ワーカーの終了を待たずに戻る。全 poll/cancel 呼び出しが戻った後、一度だけ解放すること。 */
 void ignitero_job_cancel(IgniteroJob *job);
 void ignitero_job_free(IgniteroJob *job);
 void ignitero_string_free(char *value);

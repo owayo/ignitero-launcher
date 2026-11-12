@@ -28,7 +28,7 @@ def main() -> None:
         print("Existing OCR model retained.")
         return
     lock = json.loads((root / "Resources/ocr-model.lock.json").read_text())
-    # Never replace an existing, potentially customized model or dictionary.
+    # ユーザーが変更している場合に備え、既存のモデルと辞書は置き換えない。
     if any(
         (destination / name).exists() for name in ("rec.ocnn", "rec.onnx", "dict.txt")
     ):

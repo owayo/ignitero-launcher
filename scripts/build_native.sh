@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build all Rust libraries into one archive, with system SQLite shared by GRDB.
+# Rust ライブラリを 1 つのアーカイブにまとめ、GRDB とシステムの SQLite を共有する。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OCR_SOURCE="${OCRUS_SOURCE_DIR:-$ROOT/Native/ocrus}"
@@ -55,7 +55,7 @@ for arch in ${IGNITERO_NATIVE_ARCHS:-$(uname -m)}; do
       --locked --release --manifest-path "$WORK/Cargo.toml" --target "$target" --lib
   fi
   archive="$WORK/target/$target/release/libignitero_native.a"
-  # A dependency's C exports must survive LTO; SQLite must remain a system library.
+  # LTO 後も依存ライブラリの C 公開シンボルを残し、SQLite はシステム版へリンクする。
   if ! "$nm_tool" --defined-only --extern-only "$archive" > "$STAGE/symbols" 2> "$STAGE/nm-warnings"; then cat "$STAGE/nm-warnings" >&2; exit 1; fi
   /usr/bin/python3 - "$STAGE/symbols" <<'PYCODE'
 import pathlib, sys

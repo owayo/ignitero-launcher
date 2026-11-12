@@ -37,8 +37,8 @@ public protocol OCRRecognizing: Sendable {
   func recognize(_ image: CGImage) async throws -> OCRDocument
 }
 
-/// All blocking Rust work uses a dedicated executor, including model loading and
-/// bitmap conversion. No subprocess, image file or Python runtime is involved.
+/// モデルの読み込みと画像変換を含む、待機を伴う Rust の処理は専用 executor で実行する。
+/// 子プロセス、画像ファイル、Python ランタイムは使わない。
 public actor OCRService: OCRRecognizing {
   private nonisolated let queue = DispatchSerialQueue(
     label: "com.ignitero.ocr", qos: .userInitiated)
@@ -53,7 +53,7 @@ public actor OCRService: OCRRecognizing {
     self.modelDirectory = modelDirectory
   }
 
-  /// Packaging diagnostic: deliberately does not use developer-machine fallbacks.
+  /// 配布物の自己診断。開発マシンのモデルへの代替探索は行わない。
   public static func validateBundledModels(bundle: Bundle = .main) throws {
     guard let directory = bundle.resourceURL?.appendingPathComponent("OcrusModels") else {
       throw OCRError.missingModels
@@ -97,8 +97,8 @@ public actor OCRService: OCRRecognizing {
         try Task.checkCancellation()
         return document
       } catch OCRError.enginePanic {
-        // Cancellation and input errors leave the model reusable. Only a panic
-        // poisons the Rust handle and requires recreating it.
+        // キャンセルと入力エラーの後もモデルは再利用できる。
+        // Rust 側の panic でハンドルが無効になった場合だけ作り直す。
         engine = nil
         throw OCRError.enginePanic
       }
@@ -108,8 +108,8 @@ public actor OCRService: OCRRecognizing {
   }
 }
 
-/// Rust guarantees that cancellation may be requested from another thread.
-/// Both the operation and cancellation handler retain this token until done.
+/// Rust 側は別スレッドからのキャンセル要求を許可する。
+/// 処理本体とキャンセルハンドラーの両方が、終了するまでトークンを保持する。
 private final class OCRCancellation: @unchecked Sendable {
   let pointer: OpaquePointer
 
@@ -122,8 +122,8 @@ private final class OCRCancellation: @unchecked Sendable {
   deinit { ocrus_cancel_free(pointer) }
 }
 
-/// Owned by OCRService's serial executor. Sendable only permits destruction when
-/// the actor is released; calls using this handle never overlap.
+/// OCRService の直列 executor が所有する。Sendable はアクター解放時の破棄を許可するためであり、
+/// このハンドルを使う呼び出しは並行実行しない。
 private final class NativeOCREngine: @unchecked Sendable {
   private let pointer: OpaquePointer
 

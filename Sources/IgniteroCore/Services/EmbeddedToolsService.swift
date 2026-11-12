@@ -82,7 +82,7 @@ public struct EmbeddedToolsService: EmbeddedToolsServing {
     let data: T?
     let error: String?
   }
-  /// Reads the result envelope returned by `ignitero_job_poll` (see ignitero_tools.h).
+  /// `ignitero_job_poll` が返す結果 JSON を読む（ignitero_tools.h 参照）。
   static func decodeResult<T: Decodable & Sendable>(_ data: Data) throws -> T {
     let envelope = try JSONDecoder().decode(Envelope<T>.self, from: data)
     guard envelope.schema_version == 1 else { throw EmbeddedToolsError.invalidResponse }
@@ -90,8 +90,8 @@ public struct EmbeddedToolsService: EmbeddedToolsServing {
     guard let value = envelope.data else { throw EmbeddedToolsError.invalidResponse }
     return value
   }
-  /// Polling yields to Swift's scheduler; the Rust worker owns blocking IO.
-  /// Internal (not private) so tests can check how ABI errors reach Swift.
+  /// ポーリング中は Swift のスケジューラーへ実行を譲り、待機を伴う I/O は Rust 側で行う。
+  /// ABI のエラーが Swift へ届く経路をテストできるよう、アクセス範囲を internal にする。
   @concurrent
   static func run<T: Decodable & Sendable, R: Encodable & Sendable>(
     kind: UInt32, request: R
@@ -123,7 +123,7 @@ public struct EmbeddedToolsService: EmbeddedToolsServing {
   }
 }
 
-/// Cancellation may run concurrently with polling. Ownership ends after both have returned.
+/// キャンセルとポーリングは並行実行され得る。両方が戻るまでハンドルを保持する。
 private final class EmbeddedJob: @unchecked Sendable {
   private let handle: OpaquePointer
   init(kind: UInt32, request: String) throws {

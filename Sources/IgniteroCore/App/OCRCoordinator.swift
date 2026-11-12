@@ -1,7 +1,7 @@
 import AppKit
 
-/// Owns each request from capture through editing. A cancelled or superseded
-/// request can never overwrite the next result or the user's clipboard.
+/// 画面取得から編集までの要求を管理する。中止済み・旧世代の要求が、
+/// 次の結果やユーザーのクリップボードを上書きしないようにする。
 @MainActor
 public final class OCRCoordinator {
   public let model = OCRResultModel()

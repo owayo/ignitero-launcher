@@ -159,7 +159,7 @@ public struct LaunchService: Launching, Sendable {
         end tell
         """
     case .ghostty:
-      // Ghostty 1.3.1 で確認した AppleScript API を使用する。
+      // Ghostty 1.4.0 で再確認した AppleScript API を使用する。
       return """
         tell application "Ghostty"
           activate
@@ -169,7 +169,7 @@ public struct LaunchService: Launching, Sendable {
         end tell
         """
     case .cmux:
-      // cmux 0.65.0 で確認した AppleScript API を使用する。
+      // cmux 0.65.2 で再確認した AppleScript API を使用する。
       // cmux の sdef には Ghostty のような `send key` が無いため、`input text` に改行を含めて確定する。
       return """
         tell application "cmux"

@@ -170,7 +170,7 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 - Terminal.app は `/System/Applications/Utilities/Terminal.app` を優先し、存在しない環境では従来パスにフォールバック
 - 例: `dev` → `pnpm dev`、`build` → `pnpm build`
 
-#### ターミナル自動化方式（2026-10-22確認）
+#### ターミナル自動化方式（2026-11-12確認）
 
 実機の AppleScript 辞書と公式資料を確認した結果です。
 
@@ -178,11 +178,11 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 |---|---|---|
 | Terminal.app | 2.15 | AppleScript の `do script` |
 | iTerm2 | 3.7.1 | AppleScript の `create window with default profile` + `write text` |
-| Ghostty | 1.3.1 | AppleScript の `new window` + `input text "...\n"`。失敗時は `.command` |
+| Ghostty | 1.4.0 | AppleScript の `new window` + `input text "...\n"`。失敗時は `.command` |
 | cmux | 0.65.2 | AppleScript の `new window` + `input text "...\n"`。失敗時は CLI / Socket API |
 | Warp | 0.2026.09.16.08.27.02 | AppleScript 辞書がないため `.command` |
 
-[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty は 1.3.0 で対応を導入](https://ghostty.org/docs/features/applescript)しました。1.3 系は preview 扱いのため、1.4 以降へ更新したら辞書を再確認してください。cmux の対応コマンドは[公式の辞書](https://github.com/manaflow-ai/cmux/blob/main/Resources/cmux.sdef)でも確認できます。cmux には `send key` がないため、改行を含めた `input text` で実行を確定します。
+[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty の公式資料](https://ghostty.org/docs/features/applescript)と 1.4.0 の実機辞書で、現行の `new window` / `input text` を再確認しました。cmux の対応コマンドは[公式の辞書](https://github.com/manaflow-ai/cmux/blob/main/Resources/cmux.sdef)でも確認できます。cmux には `send key` がないため、改行を含めた `input text` で実行を確定します。対応する4端末のテンプレートは `osacompile` でも構文を確認しました。調査では端末へコマンドを送信していません。
 
 Warp は実機の `sdef` がエラー -192 となり、`Info.plist` の `NSAppleScriptEnabled` / `OSAScriptingDefinition` と `.sdef` ファイルもありません。[AppleScript の対応要望](https://github.com/warpdotdev/warp/issues/3364)は未完了です。[URI Scheme](https://docs.warp.dev/terminal/more-features/uri-scheme)は任意のコマンドを実行せず、[制御 CLI の仕様](https://github.com/warpdotdev/warp/blob/master/specs/warp-control-cli/PRODUCT.md)も入力の確定を対象外としているため、既存の `.command` 方式を維持します。
 
@@ -489,6 +489,8 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 
 設定の I/O 読み込み、または選択履歴の I/O・デコードが失敗した場合は、その起動中の保存を拒否します。起動を継続した後の終了処理がデフォルト設定や空履歴で既存ファイルを上書きするのを防ぎ、外部でファイルを復旧して再読み込みに成功した場合だけ保存を再開します。
 
+設定は変更時に保存し、終了時には再保存しません。起動中に外部で編集・削除した設定ファイルを、終了処理が書き戻すことはありません。選択履歴は終了時に保存します。
+
 ## ショートカット
 
 | キー | 動作 |
@@ -509,6 +511,7 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 ### ホットキーが動作しない
 - 他のアプリが同じキーボードショートカットを使用していないか確認
 - システム環境設定 → キーボード → ショートカットを確認
+- 保存済みのキーコードが不正な場合も、設定画面で記録し直すと再起動なしで登録を再試行します
 
 ### エディタが起動しない
 - エディタがアプリケーションとしてインストールされているか確認

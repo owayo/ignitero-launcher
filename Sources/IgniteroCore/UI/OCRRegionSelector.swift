@@ -6,8 +6,8 @@ public protocol OCRRegionSelecting: AnyObject {
   func cancel()
 }
 
-/// The snapshots are captured before these windows exist. Each drag remains on
-/// its original display; no global-to-local coordinate conversion is necessary.
+/// 選択ウィンドウを作る前に画面を取得する。ドラッグは開始した画面内に限定し、
+/// 画面全体の座標からウィンドウ内の座標への変換を不要にする。
 @MainActor
 public final class OCRRegionSelector: OCRRegionSelecting {
   private var panels: [OCRSelectionPanel] = []

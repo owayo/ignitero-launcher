@@ -1,4 +1,4 @@
-//! One Rust archive owns all engines, including the existing OCR C ABI.
+//! 既存の OCR C ABI を含む全エンジンを 1 つの Rust アーカイブにまとめる。
 pub use ocrus_ffi::*;
 use serde::Deserialize;
 use std::ffi::{CStr, CString, c_char};
@@ -10,7 +10,7 @@ use std::sync::{
 #[cfg(test)]
 use std::time::Duration;
 
-/// The only supported job kind: collect AI usage through ai-usage.
+/// 対応する処理種別は ai-usage 経由の AI 利用枠取得のみ。
 const USAGE: u32 = 1;
 static USAGE_BUSY: AtomicBool = AtomicBool::new(false);
 static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
@@ -62,9 +62,9 @@ fn collect_usage(request: Request, state: &State) -> Result<serde_json::Value, S
             .get()
             .ok_or("利用枠の取得を開始できませんでした。")?
     };
-    // Do not drop collection mid-refresh/cache write on user cancellation.
-    // The provider/lock deadlines remain owned by ai-usage; retain busy until
-    // collection has finished, then discard a cancelled result.
+    // ユーザーがキャンセルしても更新・キャッシュ書き込みの途中で取得処理を破棄しない。
+    // プロバイダーとロックの期限は ai-usage が管理する。取得が終わるまで busy を維持し、
+    // キャンセル済みなら結果を破棄する。
     runtime.block_on(finish_collection(state, async {
         ai_usage::embedding::collect(ai_usage::embedding::CollectOptions {
             refresh: request.refresh,
@@ -87,8 +87,8 @@ async fn finish_collection<T>(
     Ok(result)
 }
 
-/// Runs `work` on its own thread and keeps the result envelope until it is polled.
-/// `guard` releases the busy flag only after `work` has returned.
+/// 専用スレッドで `work` を実行し、ポーリングされるまで結果を保持する。
+/// `guard` は `work` が戻った後にだけ busy フラグを解除する。
 fn spawn_worker(
     kind: u32,
     guard: BusyGuard,
@@ -127,7 +127,7 @@ fn message(text: String) -> *mut c_char {
 }
 
 /// # Safety
-/// Pointers must follow the ownership and validity contract in ignitero_tools.h.
+/// ポインターは ignitero_tools.h の所有権と有効期間の契約を満たすこと。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ignitero_job_start(
     kind: u32,
@@ -190,7 +190,7 @@ pub unsafe extern "C" fn ignitero_job_start(
 }
 
 /// # Safety
-/// job must be live, out_json writable, and polling serialized.
+/// job は有効、out_json は書き込み可能とし、ポーリングは直列実行すること。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ignitero_job_poll(
     job: *mut IgniteroJob,
@@ -224,7 +224,7 @@ pub unsafe extern "C" fn ignitero_job_poll(
     .unwrap_or(-1)
 }
 /// # Safety
-/// job must be live until this call returns (NULL is accepted).
+/// この呼び出しが戻るまで job を有効に保つこと。NULL も受け付ける。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ignitero_job_cancel(job: *mut IgniteroJob) {
     if let Some(job) = unsafe { job.as_ref() } {
@@ -232,7 +232,7 @@ pub unsafe extern "C" fn ignitero_job_cancel(job: *mut IgniteroJob) {
     }
 }
 /// # Safety
-/// Free one owned handle once, after all calls using it have returned.
+/// ハンドルを使う全呼び出しが戻った後、所有するハンドルを一度だけ解放すること。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ignitero_job_free(job: *mut IgniteroJob) {
     if !job.is_null() {
@@ -243,7 +243,7 @@ pub unsafe extern "C" fn ignitero_job_free(job: *mut IgniteroJob) {
     }
 }
 /// # Safety
-/// value must be NULL or a live string returned by this ABI, freed exactly once.
+/// value は NULL またはこの ABI が返した有効な文字列とし、解放は一度だけ行うこと。
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ignitero_string_free(value: *mut c_char) {
     if !value.is_null() {
@@ -272,7 +272,7 @@ mod tests {
     }
     #[test]
     fn worker_errors_are_structured_and_results_are_taken_once() {
-        // A flag of its own keeps this test independent of USAGE_BUSY.
+        // 専用フラグを使い、このテストを USAGE_BUSY から独立させる。
         static BUSY: AtomicBool = AtomicBool::new(true);
         let job = spawn_worker(USAGE, BusyGuard(&BUSY), |_| Err("backend failed".into())).unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -293,8 +293,8 @@ mod tests {
             ignitero_job_cancel(job);
             ignitero_job_free(job);
         }
-        // The worker publishes the result before it returns and drops its guard, and
-        // freeing the handle does not join it, so the flag may clear a little later.
+        // ワーカーは結果の公開後に戻ってガードを破棄する。ハンドル解放時も終了を待たないため、
+        // フラグの解除は結果の公開より少し遅れる場合がある。
         let release_deadline = std::time::Instant::now() + Duration::from_secs(5);
         while BUSY.load(Ordering::Acquire) {
             assert!(
@@ -351,7 +351,7 @@ mod tests {
         for (kind, text) in [
             (9, "{}"),
             (USAGE, "invalid"),
-            // Kind 2 was the removed Markdown fetch; its requests are now unsupported.
+            // 種別 2 は削除済みの Markdown 取得であり、要求を受け付けない。
             (2, r#"{"url":"https://example.com"}"#),
             (USAGE, r#"{"url":"https://example.com"}"#),
             (USAGE, "{\"unexpected\":true}"),
@@ -371,7 +371,7 @@ mod tests {
     }
 }
 
-/// Whether a previous worker of this kind is still releasing its resources.
+/// 同じ種別の前回のワーカーがリソースを解放中かどうかを返す。
 #[unsafe(no_mangle)]
 pub extern "C" fn ignitero_job_busy(kind: u32) -> i32 {
     busy_flag(kind).map_or(-1, |busy| i32::from(busy.load(Ordering::Acquire)))

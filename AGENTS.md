@@ -104,6 +104,19 @@ Tests/
 
 ## 開発コマンド
 
+補足（2026-11-12）: GRDB.swift は 7.12.0、Python は mise.toml の 3.15.2 を使用する。
+mise.lock は書式2と macOS arm64・x64 の URL・チェックサムを維持する。
+端末辞書は Terminal.app 2.15 / iTerm2 3.7.1 / Ghostty 1.4.0 / cmux 0.65.2 で再確認し、
+対応する4端末のテンプレートは osacompile で構文を確認した。Warp は辞書非対応のため .command を維持する。
+OCRGeometryTests は四方向のドラッグと、画面端で切り取った後の最小4ptの境界も検証する。
+終了時は選択履歴を保存し、設定は再保存しない。設定は変更時に保存済みであり、終了時に書き戻すと
+起動中の外部編集を上書きし、削除した設定ファイルも再作成してしまう。
+GlobalShortcutManager はキーコードの検証前に変更監視を登録し、不正値から設定画面で復旧できるようにする。
+通知から MainActor へ渡した処理は監視の継続を確認し、teardown 後にホットキーを復活させない。
+通知センターとショートカット取得処理を注入し、テストではユーザーの保存設定を変更しない。
+Rustの検査もビルドと同じツールチェーンのrustc・cargo・cargo-clippyを絶対パスで揃える。
+Homebrew版が混在すると同じ版番号でもE0514になる。混在した場合は生成メタデータを削除して再検査する。
+
 ```bash
 make build        # リリースビルド（Swift 6.3.2 の optimizer クラッシュ回避で -Xswiftc -Onone を付与）
 make build-debug  # デバッグビルド
@@ -293,4 +306,4 @@ warning を残す（`make log`）。無音で機能が消えるのを避ける�
 - `Tests/IgniteroCoreTests/EmojiLocalizedNamesTests.swift` が、バンドル未解決でも空辞書に縮退すること・疑似バンドルの `Localizable.strings` を読めること・`standardMatches` が辞書なしでも Unicode 名で一致することを保証する
 
 # currentDate
-Today's date is 2026-10-31.
+Today's date is 2026-11-12.
