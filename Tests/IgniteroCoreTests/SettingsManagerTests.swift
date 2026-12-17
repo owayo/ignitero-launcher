@@ -327,6 +327,39 @@ struct SettingsManagerTests {
     expectDefaultChromeAppsDirectory(manager.settings.registeredDirectories[0])
   }
 
+  @Test("旧形式のコマンドに一度だけ ID を保存し、既存の ID と未知の項目を保つ")
+  func migratesMissingCommandIDs() throws {
+    let dir = try makeTempDir()
+    defer { cleanup(dir) }
+    let file = dir.appendingPathComponent("settings.json")
+    let existingID = UUID()
+    let input = """
+      {"extra":42,"custom_commands":[
+        {"alias":"a","command":"pwd","extra":"残す"},
+        {"alias":"a","command":"pwd","id":null},
+        {"alias":"b","command":"pwd","id":"\(existingID.uuidString)"}]}
+      """
+    try Data(input.utf8).write(to: file)
+
+    let first = SettingsManager(configDirectory: dir)
+    try first.load()
+    let ids = first.settings.customCommands.map(\.id)
+    #expect(Set(ids).count == 3)
+    #expect(ids.last == existingID)
+    let migrated = try Data(contentsOf: file)
+    let document = try #require(JSONSerialization.jsonObject(with: migrated) as? [String: Any])
+    #expect(document["extra"] as? Int == 42)
+    let commands = try #require(document["custom_commands"] as? [[String: Any]])
+    #expect(commands.first?["extra"] as? String == "残す")
+    // 現行形式なら、ユーザーが付けた空白や改行も書き換えない。
+    let formatted = migrated + Data("\n\n".utf8)
+    try formatted.write(to: file)
+    let second = SettingsManager(configDirectory: dir)
+    try second.load()
+    #expect(second.settings.customCommands.map(\.id) == ids)
+    #expect(try Data(contentsOf: file) == formatted)
+  }
+
   @Test func loadFromCorruptedFileRestoresDefaults() throws {
     let dir = try makeTempDir()
     defer { cleanup(dir) }
@@ -347,6 +380,20 @@ struct SettingsManagerTests {
       atPath: dir.appendingPathComponent("settings.json.backup").path
     )
     #expect(backupExists)
+  }
+
+  @Test("ID の補完対象に不正なコマンドが混在していれば原本を保つ")
+  func invalidLegacyCommandPreservesOriginalFile() throws {
+    let dir = try makeTempDir()
+    defer { cleanup(dir) }
+    let file = dir.appendingPathComponent("settings.json")
+    let original = Data(#"{"custom_commands":[{"alias":"a","command":"pwd"},{"alias":"b"}]}"#.utf8)
+    try original.write(to: file)
+    let manager = SettingsManager(configDirectory: dir)
+    try manager.load()
+    #expect(manager.settings.customCommands.isEmpty)
+    #expect(try Data(contentsOf: file) == original)
+    #expect(try Data(contentsOf: dir.appendingPathComponent("settings.json.backup")) == original)
   }
 
   @Test func loadFromUnreadableSettingsFileThrows() throws {

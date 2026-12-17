@@ -1,4 +1,4 @@
-"""Fetch verified build-time models. OCR itself has no Python dependency."""
+"""ビルド時に OCR モデルを取得して検証する。文字認識はアプリ内で実行する。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,12 @@ from pathlib import Path
 
 
 def main() -> None:
+    """モデルと辞書を指定先に用意し、既存のモデルが揃っていれば保持する。
+
+    Raises:
+        SystemExit: モデルの一部が欠けているか、ハッシュが一致しない場合。
+
+    """
     root = Path(__file__).resolve().parent.parent
     source = (
         Path(os.environ.get("OCRUS_SOURCE_DIR", root / "Native/ocrus"))

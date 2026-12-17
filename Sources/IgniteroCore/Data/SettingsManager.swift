@@ -347,7 +347,10 @@ public final class SettingsManager: @unchecked Sendable {
 
     do {
       let data = try Data(contentsOf: filePath)
-      settings = try JSONDecoder().decode(Settings.self, from: data)
+      let migrated = try Self.addingMissingCommandIDs(to: data)
+      settings = try JSONDecoder().decode(Settings.self, from: migrated ?? data)
+      // 他の項目も読み込めた場合だけ、今回割り当てた ID を確定する。
+      if let migrated { try migrated.write(to: filePath, options: .atomic) }
       loadFailed = false
     } catch is DecodingError {
       // JSON が破損: バックアップを作成しデフォルト値に復元
@@ -371,6 +374,26 @@ public final class SettingsManager: @unchecked Sendable {
       loadFailed = true
       throw error
     }
+  }
+
+  /// 旧形式のコマンドにだけ履歴用 ID を補い、モデルが知らないフィールドも保持する。
+  private static func addingMissingCommandIDs(to data: Data) throws -> Data? {
+    let key = Settings.CodingKeys.customCommands.rawValue
+    // 元データの形式エラーは load のデコーダーで判定し、既存のバックアップ処理へ渡す。
+    guard var document = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+      var commands = document[key] as? [[String: Any]]
+    else { return nil }
+
+    var changed = false
+    for index in commands.indices
+    where commands[index]["id"] == nil || commands[index]["id"] is NSNull {
+      commands[index]["id"] = UUID().uuidString
+      changed = true
+    }
+    guard changed else { return nil }
+    document[key] = commands
+    return try JSONSerialization.data(
+      withJSONObject: document, options: [.prettyPrinted, .sortedKeys])
   }
 
   public func addDirectory(_ dir: RegisteredDirectory) throws {

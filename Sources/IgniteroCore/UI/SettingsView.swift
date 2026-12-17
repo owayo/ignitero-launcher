@@ -294,13 +294,8 @@ struct DirectoriesSettingsTab: View {
     guard panel.runModal() == .OK, let url = panel.url else { return }
 
     do {
-      try viewModel.addDirectory(
-        path: url.path,
-        parentOpenMode: .editor,
-        subdirsOpenMode: .editor,
-        scanForApps: false
-      )
-      errorMessage = nil
+      let added = try viewModel.registerDirectory(at: url.path)
+      errorMessage = added ? nil : "このディレクトリは登録済みです"
     } catch {
       errorMessage = "ディレクトリの追加に失敗しました"
     }
@@ -498,11 +493,7 @@ private struct CommandFields: View {
     if !workingDirectory.isEmpty {
       let expanded = NSString(string: workingDirectory).expandingTildeInPath
       let url = URL(fileURLWithPath: expanded)
-      if FileManager.default.fileExists(atPath: expanded) {
-        panel.directoryURL = url
-      } else if let parent = DirectoryPathResolver.existingAncestor(of: url) {
-        panel.directoryURL = parent
-      }
+      panel.directoryURL = DirectoryPathResolver.nearestDirectory(to: url)
     }
     if panel.runModal() == .OK, let url = panel.url {
       workingDirectory = url.path

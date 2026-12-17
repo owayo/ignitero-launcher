@@ -13,13 +13,13 @@ struct DirectoryPathResolverTests {
   @Test("実在しない要素と .. を含むパスでも停止する")
   func terminatesForDotDotPath() {
     let url = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/../foo")
-    _ = DirectoryPathResolver.existingAncestor(of: url)
+    _ = DirectoryPathResolver.nearestDirectory(to: url)
   }
 
   @Test("末尾が .. のパスでも停止する")
   func terminatesForTrailingDotDot() {
     let url = URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString)/..")
-    _ = DirectoryPathResolver.existingAncestor(of: url)
+    _ = DirectoryPathResolver.nearestDirectory(to: url)
   }
 
   @Test("実在する最も近い祖先を返す")
@@ -30,7 +30,7 @@ struct DirectoryPathResolverTests {
     defer { try? FileManager.default.removeItem(at: base) }
 
     let missing = base.appendingPathComponent("missing").appendingPathComponent("child")
-    let resolved = DirectoryPathResolver.existingAncestor(of: missing)
+    let resolved = DirectoryPathResolver.nearestDirectory(to: missing)
     #expect(resolved?.standardizedFileURL.path == base.standardizedFileURL.path)
   }
 
@@ -47,13 +47,27 @@ struct DirectoryPathResolverTests {
       .appendingPathComponent("missing")
       .appendingPathComponent("..")
       .appendingPathComponent("child")
-    let resolved = DirectoryPathResolver.existingAncestor(of: url)
+    let resolved = DirectoryPathResolver.nearestDirectory(to: url)
     #expect(resolved?.standardizedFileURL.path == base.standardizedFileURL.path)
+  }
+
+  @Test("入力したディレクトリを優先し、途中に通常ファイルがあればその親を返す")
+  func selectsOnlyDirectories() throws {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: base, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: base) }
+    let file = base.appendingPathComponent("notes.txt")
+    try Data().write(to: file)
+
+    for input in [base, file, file.appendingPathComponent("child")] {
+      let result = DirectoryPathResolver.nearestDirectory(to: input)
+      #expect(result?.standardizedFileURL.path == base.standardizedFileURL.path)
+    }
   }
 
   @Test("ルート直下の実在しないパスではルートを返す")
   func returnsRootForTopLevelMissingPath() {
     let url = URL(fileURLWithPath: "/missing-\(UUID().uuidString)")
-    #expect(DirectoryPathResolver.existingAncestor(of: url)?.path == "/")
+    #expect(DirectoryPathResolver.nearestDirectory(to: url)?.path == "/")
   }
 }

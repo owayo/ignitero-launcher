@@ -332,6 +332,30 @@ struct SettingsViewModelCacheUpdateTests {
 @MainActor
 struct SettingsViewModelDirectoryTests {
 
+  @Test("登録済みディレクトリの再追加は個別設定と保存済みの値を保つ")
+  func duplicateSelectionKeepsSettings() throws {
+    let manager = try makeTempSettingsManager()
+    let original = RegisteredDirectory(
+      path: "/Projects/", parentOpenMode: .finder, parentSearchKeyword: "作業",
+      subdirsOpenMode: .none, scanForApps: true)
+    try manager.addDirectory(original)
+    let vm = SettingsViewModel(settingsManager: manager)
+    var changes = 0
+    vm.onSettingsChanged = { _ in changes += 1 }
+    let added = try vm.registerDirectory(at: "/Projects")
+    #expect(!added)
+    #expect(changes == 0)
+    #expect(vm.settings.registeredDirectories == [original])
+    try manager.load()
+    #expect(vm.settings.registeredDirectories == [original])
+
+    let newFolder = try vm.registerDirectory(at: "/ProjectsArchive")
+    #expect(newFolder)
+    #expect(changes == 1)
+    try manager.load()
+    #expect(vm.settings.registeredDirectories.map(\.path) == [original.path, "/ProjectsArchive"])
+  }
+
   @MainActor
   @Test func addDirectory() throws {
     let manager = try makeTempSettingsManager()

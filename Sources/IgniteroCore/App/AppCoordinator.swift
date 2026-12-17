@@ -919,8 +919,16 @@ public final class AppCoordinator {
       path == root || path.hasPrefix(root == "/" ? "/" : root + "/")
     }
 
-    let unverifiedRoots = Set(registeredRoots.map(DirectoryScanner.normalizedRegisteredPath))
-      .filter { root in !cachedPaths.contains { isUnder($0, root: root) } }
+    let roots = Set(registeredRoots.map(DirectoryScanner.normalizedRegisteredPath))
+    let unverifiedRoots = roots.filter { root in
+      // 親も登録されていれば、子自身のパスは親の一覧から入る。子の中身を読めた証拠は配下の項目だけ。
+      let parent = (root as NSString).deletingLastPathComponent
+      let mayBeListedByParent = parent != root && roots.contains(parent)
+      return !cachedPaths.contains { path in
+        if path == root { return !mayBeListedByParent }
+        return isUnder(path, root: root)
+      }
+    }
     guard !unverifiedRoots.isEmpty else { return [] }
 
     return Set(

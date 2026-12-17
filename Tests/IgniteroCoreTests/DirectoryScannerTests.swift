@@ -383,8 +383,11 @@ struct DirectoryScannerEditorAssignmentTests {
     "登録パスの正規化は末尾のスラッシュだけを除く",
     arguments: [
       ("/Users/dev/projects/", "/Users/dev/projects"),
+      ("/Projects///", "/Projects"),
       ("/Users/dev/projects", "/Users/dev/projects"),
       ("/", "/"),
+      ("///", "/"),
+      ("", ""),
     ])
   func normalizedRegisteredPathDropsTrailingSlash(input: String, expected: String) {
     #expect(DirectoryScanner.normalizedRegisteredPath(input) == expected)

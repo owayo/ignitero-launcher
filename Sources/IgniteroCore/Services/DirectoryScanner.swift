@@ -164,10 +164,9 @@ public struct DirectoryScanner: DirectoryScannerProtocol, Sendable {
   /// 登録ディレクトリのパスを走査時と同じ形（末尾のスラッシュを除く）にそろえる。
   /// 履歴 purge の判定（AppCoordinator）もこの形でキャッシュのパスと突き合わせる。
   static func normalizedRegisteredPath(_ path: String) -> String {
-    if path != "/", path.hasSuffix("/") {
-      return String(path.dropLast())
-    }
-    return path
+    guard path.hasSuffix("/") else { return path }
+    guard let last = path.lastIndex(where: { $0 != "/" }) else { return "/" }
+    return String(path[...last])
   }
 
   private func lastPathComponent(of path: String) -> String {

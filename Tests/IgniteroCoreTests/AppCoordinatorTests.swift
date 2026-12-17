@@ -1826,6 +1826,28 @@ struct AppCoordinatorUnverifiedRootTests {
     #expect(protected.isEmpty)
   }
 
+  @Test("親の一覧に名前だけ載った登録ディレクトリは中身を確認できていない")
+  func nestedRootListedByItsParentKeepsHistory() async throws {
+    var fs = MockFileSystemProvider()
+    fs.directoryContents["/Projects"] = ["Work", "WorkArchive"]
+    fs.directoryFlags = ["/Projects/Work", "/Projects/WorkArchive"]
+    let roots = ["/Projects", "/Projects/Work"]
+    let scanner = DirectoryScanner(fileSystemProvider: fs)
+    // 親の一覧には Work が載るが、Work 自体の列挙は失敗する。
+    let scan = try await scanner.scan(
+      directories: roots.map {
+        RegisteredDirectory(
+          path: $0, parentOpenMode: .none, subdirsOpenMode: .finder, scanForApps: false)
+      })
+    #expect(scan.directories.map(\.path) == ["/Projects/Work", "/Projects/WorkArchive"])
+    let protected = AppCoordinator.historyPathsUnderUnverifiedRoots(
+      registeredRoots: roots,
+      cachedPaths: scan.directories.map(\.path),
+      history: entries(["/Projects/Work/report", "/Projects/deleted"]))
+
+    #expect(protected == ["/Projects/Work/report"])
+  }
+
   @Test("ルート / の登録はキャッシュに何かあれば確認済みとみなす")
   func rootSlashIsVerifiedByAnyCachedItem() {
     let protected = AppCoordinator.historyPathsUnderUnverifiedRoots(

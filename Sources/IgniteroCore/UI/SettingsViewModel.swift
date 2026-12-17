@@ -182,6 +182,20 @@ public final class SettingsViewModel {
 
   // MARK: - ディレクトリタブ
 
+  /// フォルダ選択画面から初期設定で登録する。登録済みなら個別設定を保持する。
+  func registerDirectory(at path: String) throws -> Bool {
+    let normalized = DirectoryScanner.normalizedRegisteredPath(path)
+    guard
+      !settings.registeredDirectories.contains(where: {
+        DirectoryScanner.normalizedRegisteredPath($0.path) == normalized
+      })
+    else { return false }
+
+    try addDirectory(
+      path: path, parentOpenMode: .editor, subdirsOpenMode: .editor, scanForApps: false)
+    return true
+  }
+
   /// ディレクトリを追加する。
   ///
   /// - Parameters:

@@ -104,6 +104,14 @@ Tests/
 
 ## 開発コマンド
 
+2026-12-03 の点検で GRDB.swift を 7.12.1 に更新した。SwiftPM の依存を解決する前に `make native` で XCFramework を作る。
+端末5種の実機辞書と AppleScript 対応4種の構文確認結果は [README の端末対応表](README.md#ターミナル自動化方式) に記載した。
+
+- `SettingsManager.load()` は、ID が欠落または null の旧形式のコマンドに割り当てた UUID を元の JSON に一度だけ書き込む。既存 ID と未知のフィールドは保持する。
+- フォルダ追加画面で登録済みのパスを選び直した場合は、設定の保存とキャッシュの再構築を省く。末尾のスラッシュはスキャンと同じ規則で扱う。
+- 親子両方が登録されていると、親から列挙した子のパスだけでは子の中身を読めたと判断できない。子の配下を確認できるまで履歴を保つ。
+- コマンドのフォルダ選択には `DirectoryPathResolver.nearestDirectory(to:)` を使う。更新通知のキャッシュも `SettingsManager.updateSettings` で保存し、失敗時は次回の取得を許す。
+
 補足（2026-11-12）: GRDB.swift は 7.12.0、Python は mise.toml の 3.15.2 を使用する。
 mise.lock は書式2と macOS arm64・x64 の URL・チェックサムを維持する。
 端末辞書は Terminal.app 2.15 / iTerm2 3.7.1 / Ghostty 1.4.0 / cmux 0.65.2 で再確認し、
@@ -304,6 +312,3 @@ warning を残す（`make log`）。無音で機能が消えるのを避ける�
 回帰テスト:
 - `Tests/IgniteroCoreTests/EmojiCategoryDisplayNameTests.swift` が `standardGrid` 全カテゴリで `Bundle.module` を踏まずに表示名が返ることを保証する
 - `Tests/IgniteroCoreTests/EmojiLocalizedNamesTests.swift` が、バンドル未解決でも空辞書に縮退すること・疑似バンドルの `Localizable.strings` を読めること・`standardMatches` が辞書なしでも Unicode 名で一致することを保証する
-
-# currentDate
-Today's date is 2026-11-12.

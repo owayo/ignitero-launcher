@@ -170,9 +170,11 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 - Terminal.app は `/System/Applications/Utilities/Terminal.app` を優先し、存在しない環境では従来パスにフォールバック
 - 例: `dev` → `pnpm dev`、`build` → `pnpm build`
 
-#### ターミナル自動化方式（2026-11-12確認）
+<a id="ターミナル自動化方式2026-11-12確認"></a>
 
-実機の AppleScript 辞書と公式資料を確認した結果です。
+#### ターミナル自動化方式
+
+2026年12月3日に、各端末の実機辞書と公式資料を確認しました。[Terminal の辞書を開く手順](https://support.apple.com/guide/terminal/trml1003/mac)
 
 | ターミナル | 実機のバージョン | コマンド実行方式 |
 |---|---|---|
@@ -415,11 +417,11 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 
 1. 設定画面を開く
 2. 「ディレクトリを追加」をクリック
-3. フォルダを選択
+3. フォルダを選択。登録済みのフォルダを選び直すと「登録済み」と表示され、キーワードや開き方を保持します。
 4. **このディレクトリ自身**の設定:
    - 検索に表示しない / Finderで開く / エディタで開く を選択
    - エディタで開く場合、インストール済みエディタから選択（Antigravity/Cursor/VS Code/Windsurf/Zed）
-   - カスタム検索キーワードを設定可能（例: `~/GitHub` → "git"で検索）
+   - 親フォルダの検索名は、設定ファイルの `registered_directories` 内の `parent_search_keyword` で指定できます（例: `"git"`）。
 5. **配下のディレクトリ**の設定:
    - 検索に表示しない / Finderで開く / エディタで開く を選択
    - エディタで開く場合、インストール済みエディタから選択（Antigravity/Cursor/VS Code/Windsurf/Zed）
@@ -482,12 +484,15 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 
 設定は以下の場所に保存されます：
 - 設定ファイル: `~/.config/ignitero-launcher/settings.json`
-- キャッシュDB: `~/.config/ignitero-launcher/cache.db`
+- 選択履歴: `~/.config/ignitero-launcher/selection_history.json`
+- キャッシュDB: `~/.cache/ignitero-launcher/cache.db`
 - アイコンキャッシュ: `~/.cache/ignitero/icons/`
 
 将来バージョンの設定ファイルに未知のエディタ・ターミナル・ディレクトリ表示モードが含まれる場合、そのフィールドだけを安全な既定値へ戻して読み込みます。登録ディレクトリ、カスタムコマンド、除外アプリなど他の設定は破棄しません。
 
 設定の I/O 読み込み、または選択履歴の I/O・デコードが失敗した場合は、その起動中の保存を拒否します。起動を継続した後の終了処理がデフォルト設定や空履歴で既存ファイルを上書きするのを防ぎ、外部でファイルを復旧して再読み込みに成功した場合だけ保存を再開します。
+
+旧形式のカスタムコマンドに ID がない場合は、初回の読み込み時に ID を補って保存します。以後は設定を編集せずに再起動しても、同じコマンドの使用履歴を引き継ぎます。
 
 設定は変更時に保存し、終了時には再保存しません。起動中に外部で編集・削除した設定ファイルを、終了処理が書き戻すことはありません。選択履歴は終了時に保存します。
 

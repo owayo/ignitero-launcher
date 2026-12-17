@@ -861,6 +861,23 @@ struct UpdateCheckerAPIURLTests {
 @MainActor
 struct UpdateCheckerCacheUpdateTests {
 
+  @Test("保存失敗時も取得結果を返し、次回の確認を未保存のキャッシュで止めない")
+  func failedCacheWriteAllowsRetry() async throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: file)
+    defer { try? FileManager.default.removeItem(at: file) }
+    let manager = SettingsManager(configDirectory: file)
+    let mock = MockURLSession()
+    mock.dataToReturn = makeReleasesJSON([makeRelease(tagName: "v2.0.0")])
+    let checker = UpdateChecker(session: mock, settingsManager: manager)
+    let result = await checker.checkForUpdate(currentVersion: "1.0.0")
+    #expect(result?.latestVersion == "2.0.0")
+    #expect(manager.settings.updateCache == nil)
+    mock.dataToReturn = makeReleasesJSON([makeRelease(tagName: "v3.0.0")])
+    let retry = await checker.checkForUpdate(currentVersion: "1.0.0")
+    #expect(retry?.latestVersion == "3.0.0")
+  }
+
   @Test func updatesCacheAfterSuccessfulFetch() async {
     let mockSession = MockURLSession()
     mockSession.dataToReturn = makeReleasesJSON([
