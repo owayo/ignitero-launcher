@@ -26,19 +26,15 @@ public struct LaunchService: Launching, Sendable {
   private static let terminalLegacyPath = "/Applications/Utilities/Terminal.app"
   private static var cmuxCLIPath: String {
     // 起動後のインストールと ~/Applications 配置にも、アプリの探索結果に合わせて追従する。
-    resolveCmuxCLIPath(applicationPath: applicationPath(for: .cmux))
+    bundledCmuxCLIPath(applicationPath: applicationPath(for: .cmux))
   }
 
-  static func resolveCmuxCLIPath(
-    applicationPath: String,
-    preferredPaths: [String] = ["/opt/homebrew/bin/cmux", "/usr/local/bin/cmux"]
-  ) -> String {
-    let bundledPath = (applicationPath as NSString)
-      .appendingPathComponent("Contents/Resources/bin/cmux")
-    // Homebrew（Apple Silicon → Intel）を優先し、実行できない候補は飛ばす。
-    return (preferredPaths + [bundledPath]).first {
-      FileManager.default.isExecutableFile(atPath: $0)
-    } ?? bundledPath
+  /// cmux.app に同梱された CLI のパスを返す。
+  ///
+  /// cmux 2.x の CLI は、アプリ向けの操作（`open` など）の送り先を、自分を含むアプリバンドルから
+  /// 求める。PATH 上の `cmux`（Homebrew の配置など）は別のビルドを指していることがあるため使わない。
+  static func bundledCmuxCLIPath(applicationPath: String) -> String {
+    (applicationPath as NSString).appendingPathComponent("Contents/Resources/bin/cmux")
   }
 
   public init() {}
@@ -168,18 +164,9 @@ public struct LaunchService: Launching, Sendable {
           input text "\(scriptCommand)\\n" to term
         end tell
         """
-    case .cmux:
-      // cmux 0.65.2 で再確認した AppleScript API を使用する。
-      // cmux の sdef には Ghostty のような `send key` が無いため、`input text` に改行を含めて確定する。
-      return """
-        tell application "cmux"
-          activate
-          set w to new window
-          set term to focused terminal of selected tab of w
-          input text "\(scriptCommand)\\n" to term
-        end tell
-        """
-    case .warp:
+    case .cmux, .warp:
+      // cmux 2.0.0 の辞書は標準スイートだけで、`new window` や `input text` が無い。
+      // cmux は CLI（`runCommandWithCmuxCLI`）、Warp は `.command` で実行する。
       return ""
     }
   }
@@ -374,9 +361,11 @@ public struct LaunchService: Launching, Sendable {
 
     switch terminal {
     case .cmux:
-      // cmux を起動（未起動時）→ --cwd でワークスペース作成 → 選択 → 最前面化
+      // `cmux open` はファイルも開くため、cmux を起動する前にディレクトリであることを確かめる。
+      let directory = try Self.cmuxDirectoryPath(path)
       try await Self.ensureCmuxRunning()
-      try Self.createCmuxWorkspaceWithCwd(path: path)
+      try Self.openDirectoryWithCmuxCLI(directory)
+      Self.activateCmux()
     default:
       let terminalURL = URL(fileURLWithPath: terminalPath)
       let dirURL = URL(fileURLWithPath: path)
@@ -395,7 +384,7 @@ public struct LaunchService: Launching, Sendable {
     terminal: TerminalType
   ) async throws {
     switch terminal {
-    case .terminal, .iterm2, .ghostty, .cmux:
+    case .terminal, .iterm2, .ghostty:
       let script = Self.appleScript(
         for: terminal,
         command: command,
@@ -404,30 +393,22 @@ public struct LaunchService: Launching, Sendable {
       do {
         try Self.executeAppleScript(script, terminal: terminal)
       } catch {
-        switch terminal {
-        case .ghostty:
-          // Ghostty は設定やバージョン差分で AppleScript が無効な場合があるため .command 方式にフォールバックする。
-          Self.logger.debug(
-            "Ghostty AppleScript failed. Falling back to command script: \(error.localizedDescription, privacy: .public)"
-          )
-          try await Self.executeCommandViaCommandScript(
-            command,
-            workingDirectory: workingDirectory,
-            terminal: terminal
-          )
-        case .cmux:
-          // cmux は古いバージョンや設定差分を考慮し、既存の CLI 実行へフォールバックする。
-          Self.logger.debug(
-            "cmux AppleScript failed. Falling back to CLI: \(error.localizedDescription, privacy: .public)"
-          )
-          try await Self.executeCommandViaCmuxCLI(
-            command,
-            workingDirectory: workingDirectory
-          )
-        default:
-          throw error
-        }
+        guard terminal == .ghostty else { throw error }
+        // Ghostty は設定やバージョン差分で AppleScript が無効な場合があるため .command 方式にフォールバックする。
+        Self.logger.debug(
+          "Ghostty AppleScript failed. Falling back to command script: \(error.localizedDescription, privacy: .public)"
+        )
+        try await Self.executeCommandViaCommandScript(
+          command,
+          workingDirectory: workingDirectory,
+          terminal: terminal
+        )
       }
+
+    case .cmux:
+      try await Self.ensureCmuxRunning()
+      try Self.runCommandWithCmuxCLI(command, workingDirectory: workingDirectory)
+      Self.activateCmux()
 
     case .warp:
       try await Self.executeCommandViaCommandScript(
@@ -506,23 +487,119 @@ public struct LaunchService: Launching, Sendable {
     )
   }
 
-  private static func executeCommandViaCmuxCLI(
-    _ command: String,
-    workingDirectory: String?
-  ) async throws {
-    try await Self.ensureCmuxRunning()
-    let fullCommand = shellCommand(command, workingDirectory: workingDirectory)
-    try Self.createAndFocusCmuxWorkspace(command: fullCommand)
-  }
+  // MARK: - cmux 2.x（CLI）
 
   private static let cmuxBundleID = "com.cmuxterm.app"
-  private static let cmuxSocketTimeout: TimeInterval = 10
+  private static let cmuxReadyTimeout: TimeInterval = 10
   // macOS 26 の SwiftPM 並列テスト環境では短命プロセスの終了検出が数秒遅れることがある。
   private static let cmuxPingTimeout: TimeInterval = 5
-  private static let cmuxSocketPollInterval: useconds_t = 200_000  // 200ミリ秒
+  // 実測では数十ミリ秒で終わる操作だが、アプリやデーモンが応答しないときに待ち続けないよう上限を置く。
+  private static let cmuxCLITimeout: TimeInterval = 10
+  private static let cmuxReadyPollInterval: useconds_t = 200_000  // 200ミリ秒
 
-  /// cmux が起動していなければ起動し、CLI の ping で疎通確認する。
-  /// ソケットパスは cmux CLI が自動検出するため、パスのハードコードは不要。
+  /// 準備の確認に使う ping。`open` はアプリが、`workspace create` と `terminal send` は
+  /// 端末を受け持つデーモン（アプリのセッション）が受けるため、両方の応答を確かめる。
+  static let cmuxPingArguments: [[String]] = [["app", "ping"], ["session", "current", "ping"]]
+
+  /// フォルダを新しいワークスペースとして開き、そのワークスペースを選ぶ（名前はフォルダ名）。
+  /// `--focus` は値（true/false）を省略できる書式なので、パスの後ろに置く。
+  static func cmuxOpenDirectoryArguments(_ directory: String) -> [String] {
+    ["open", directory, "--focus"]
+  }
+
+  /// コマンド用のワークスペースを作って選ぶ。作られた端末の ID を読むため JSON で受け取る。
+  ///
+  /// `--cwd` は渡さない。作業ディレクトリへの移動は対話シェルへ打ち込む `cd` が受け持つため、
+  /// 相対パスや `~` の扱いが他の端末と変わらず、移動できなければそのエラーが端末に表示される。
+  static let cmuxCreateWorkspaceArguments = ["--json", "workspace", "create", "--focus"]
+
+  /// 端末へ標準入力の文字列を入力して Enter を押す。入力した時点で戻る。
+  static func cmuxSendArguments(terminalID: String) -> [String] {
+    ["terminal", terminalID, "send", "--text", "-", "--wait", "none"]
+  }
+
+  /// cmux に渡すディレクトリの絶対パスを返す。
+  ///
+  /// `cmux open` はファイルも開くため、ディレクトリでなければ cmux を起動する前にエラーにする。
+  static func cmuxDirectoryPath(_ path: String) throws -> String {
+    let expanded = NSString(string: path).expandingTildeInPath
+    let directory = URL(fileURLWithPath: expanded).standardizedFileURL.path
+    var isDirectory: ObjCBool = false
+    guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory) else {
+      throw LaunchError.scriptExecutionFailed("Directory not found: \(directory)")
+    }
+    guard isDirectory.boolValue else {
+      throw LaunchError.scriptExecutionFailed("Not a directory: \(directory)")
+    }
+    return directory
+  }
+
+  /// cmux 2.x でディレクトリを開く。事前に `ensureCmuxRunning()` を呼ぶこと。
+  static func openDirectoryWithCmuxCLI(_ directory: String, cliPath: String = cmuxCLIPath) throws {
+    try executeCmuxCLI(cmuxOpenDirectoryArguments(directory), cliPath: cliPath)
+  }
+
+  /// 新しいワークスペースの対話シェルへコマンドを打ち込んで実行する。事前に `ensureCmuxRunning()` を呼ぶこと。
+  ///
+  /// 対話シェルへ入力するので、AppleScript で入力する端末と同じく `export` や `cd` の効果がシェルに残る。
+  /// シェルの起動は待たずに送る。入力は端末の入力バッファに残り、シェルが起動後に読む。
+  /// cmux のプロンプト検出（`terminal wait --until prompt`）は OSC 133 のシェル統合に頼り、
+  /// 統合が効かないシェルでは時間切れになるため使わない（2026-12-17 に zsh で実測）。
+  /// 送信に失敗しても再送しない。作成と送信は取り消せず、再送するとコマンドが二重に実行され得るため。
+  static func runCommandWithCmuxCLI(
+    _ command: String,
+    workingDirectory: String?,
+    cliPath: String = cmuxCLIPath
+  ) throws {
+    let output = try executeCmuxCLI(cmuxCreateWorkspaceArguments, cliPath: cliPath)
+    let terminalID = try cmuxTerminalID(fromWorkspaceCreateOutput: output)
+    // コマンドを argv に載せないよう、標準入力で渡す。
+    let input = shellCommand(command, workingDirectory: workingDirectory)
+    try executeCmuxCLI(
+      cmuxSendArguments(terminalID: terminalID),
+      standardInput: Data(input.utf8),
+      cliPath: cliPath
+    )
+  }
+
+  private struct CmuxWorkspaceCreateReply: Decodable {
+    struct Value: Decodable {
+      let terminalID: String
+
+      enum CodingKeys: String, CodingKey {
+        case terminalID = "terminal_id"
+      }
+    }
+
+    let value: Value
+  }
+
+  /// `workspace create --json` の出力から、作られた端末の ID（`term_…`）を取り出す。
+  static func cmuxTerminalID(fromWorkspaceCreateOutput output: String) throws -> String {
+    guard
+      let reply = try? JSONDecoder().decode(
+        CmuxWorkspaceCreateReply.self, from: Data(output.utf8)),
+      reply.value.terminalID.hasPrefix("term_")
+    else {
+      logger.error("cmux workspace create returned no terminal id")
+      throw LaunchError.scriptExecutionFailed("cmux workspace create returned no terminal id")
+    }
+    return reply.value.terminalID
+  }
+
+  /// cmux CLI に渡す環境変数。
+  ///
+  /// cmux の端末から起動したランチャー（`make dev` など）は `CMUX_*` / `ACPMUX_*` を受け継ぐ。
+  /// CLI はこれらで操作の送り先（呼び出し元の端末やセッション）を決めるため取り除き、
+  /// 送り先を同梱 CLI の既定（そのアプリと、アプリのセッション）にそろえる。
+  static func cmuxCLIEnvironment(
+    from environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> [String: String] {
+    environment.filter { key, _ in !key.hasPrefix("CMUX_") && !key.hasPrefix("ACPMUX_") }
+  }
+
+  /// cmux が起動していなければ起動し、アプリとデーモンが応答するまで待つ。
+  /// ソケットは同梱 CLI が自分を含むアプリバンドルから求めるため、パスのハードコードは不要。
   private static func ensureCmuxRunning() async throws {
     guard FileManager.default.isExecutableFile(atPath: cmuxCLIPath) else {
       throw LaunchError.terminalNotFound(.cmux)
@@ -544,40 +621,51 @@ public struct LaunchService: Launching, Sendable {
       )
     }
 
-    // cmux CLI の ping で疎通確認（CLI がソケットパスを自動検出する）
     // 協調スレッドプールをブロックしないよう Task.sleep を使用する。
-    let deadline = Date().addingTimeInterval(cmuxSocketTimeout)
+    let deadline = Date().addingTimeInterval(cmuxReadyTimeout)
     while Date() < deadline {
       if runCmuxPing(timeout: cmuxPingTimeout) {
         return
       }
-      try? await Task.sleep(nanoseconds: UInt64(cmuxSocketPollInterval) * 1000)
+      try? await Task.sleep(nanoseconds: UInt64(cmuxReadyPollInterval) * 1000)
     }
     throw LaunchError.scriptExecutionFailed(
-      "cmux socket did not become available within \(Int(cmuxSocketTimeout))s"
+      "cmux did not respond within \(Int(cmuxReadyTimeout))s"
     )
   }
 
-  /// cmux CLI の ping を安全に実行する。
-  ///
-  /// `Process.run()` に失敗したタスクで `waitUntilExit()` や `terminationStatus` を呼ぶと
-  /// Foundation の例外でプロセスが終了するため、起動成功時だけ終了状態を確認する。
+  /// cmux のアプリと、端末を受け持つデーモンの両方が応答するかを確かめる。
   static func runCmuxPing(
     cliPath: String = cmuxCLIPath,
     timeout: TimeInterval = cmuxPingTimeout
+  ) -> Bool {
+    cmuxPingArguments.allSatisfy { runCmuxCheck($0, cliPath: cliPath, timeout: timeout) }
+  }
+
+  /// 出力を捨てて cmux CLI を実行し、上限時間内に正常終了したかを返す。
+  ///
+  /// `Process.run()` に失敗したタスクで `waitUntilExit()` や `terminationStatus` を呼ぶと
+  /// Foundation の例外でプロセスが終了するため、起動成功時だけ終了状態を確認する。
+  private static func runCmuxCheck(
+    _ arguments: [String],
+    cliPath: String,
+    timeout: TimeInterval
   ) -> Bool {
     guard FileManager.default.isExecutableFile(atPath: cliPath) else {
       return false
     }
 
+    let operation = arguments.joined(separator: " ")
     let process = Process()
     process.executableURL = URL(fileURLWithPath: cliPath)
-    process.arguments = ["ping"]
+    process.arguments = arguments
+    process.environment = cmuxCLIEnvironment()
     do {
       try discardOutput(for: process)
     } catch {
       logger.debug(
-        "cmux ping failed to open /dev/null: \(error.localizedDescription, privacy: .public)")
+        "cmux \(operation, privacy: .public) failed to open /dev/null: \(error.localizedDescription, privacy: .public)"
+      )
       return false
     }
     defer { closeDiscardedOutputHandles(for: process) }
@@ -585,41 +673,61 @@ public struct LaunchService: Launching, Sendable {
     do {
       try process.run()
     } catch {
-      logger.debug("cmux ping failed to launch: \(error.localizedDescription, privacy: .public)")
+      logger.debug(
+        "cmux \(operation, privacy: .public) failed to launch: \(error.localizedDescription, privacy: .public)"
+      )
       return false
     }
 
+    guard waitForExit(process, timeout: timeout) else {
+      logger.debug(
+        "cmux \(operation, privacy: .public) timed out after \(timeout, privacy: .public)s")
+      return false
+    }
+    return process.terminationStatus == 0
+  }
+
+  /// 子プロセスの終了を上限時間まで待つ。上限を過ぎたら終了させて false を返す。
+  private static func waitForExit(_ process: Process, timeout: TimeInterval) -> Bool {
     let deadline = Date().addingTimeInterval(max(timeout, 0.01))
     while process.isRunning {
       if Date() >= deadline {
-        logger.debug("cmux ping timed out after \(timeout, privacy: .public)s")
         process.terminate()
         return false
       }
       Thread.sleep(forTimeInterval: 0.02)
     }
-    return process.terminationStatus == 0
+    return true
   }
 
   /// cmux CLI コマンドを実行し、stdout を返す。事前に ensureCmuxRunning() を呼ぶこと。
+  ///
+  /// stdout・stderr・標準入力は一時ファイルで受け渡す。出力をパイプで受けると読み手が遅れたときに
+  /// 子プロセスが書き込みで止まり、入力をパイプで渡すと子プロセスが先に終わったときに
+  /// このプロセスへ SIGPIPE が届くため。上限時間を過ぎたら子プロセスを終了させて失敗にする。
+  /// 送ったリクエストは取り消せないので、失敗しても再実行しない。
   @discardableResult
   static func executeCmuxCLI(
     _ arguments: [String],
+    standardInput: Data? = nil,
     cliPath: String = cmuxCLIPath,
+    timeout: TimeInterval = cmuxCLITimeout,
     openOutputHandle: (URL) throws -> FileHandle = { try FileHandle(forWritingTo: $0) }
   ) throws -> String {
-    guard FileManager.default.fileExists(atPath: cliPath) else {
+    guard FileManager.default.isExecutableFile(atPath: cliPath) else {
       throw LaunchError.terminalNotFound(.cmux)
     }
     let fm = FileManager.default
     let tempDir = fm.temporaryDirectory
     let stdoutURL = tempDir.appendingPathComponent("ignitero-cmux-stdout-\(UUID().uuidString).log")
     let stderrURL = tempDir.appendingPathComponent("ignitero-cmux-stderr-\(UUID().uuidString).log")
+    let stdinURL = tempDir.appendingPathComponent("ignitero-cmux-stdin-\(UUID().uuidString).txt")
     // ハンドル取得前に失敗しても、一時ファイルを必ず削除する。
     // 後から登録するハンドルの close が先に実行されるよう、この defer を最初に置く。
     defer {
       try? fm.removeItem(at: stdoutURL)
       try? fm.removeItem(at: stderrURL)
+      try? fm.removeItem(at: stdinURL)
     }
     _ = fm.createFile(atPath: stdoutURL.path, contents: nil)
     _ = fm.createFile(atPath: stderrURL.path, contents: nil)
@@ -628,60 +736,70 @@ public struct LaunchService: Launching, Sendable {
     defer { try? stdoutHandle.close() }
     let stderrHandle = try openOutputHandle(stderrURL)
     defer { try? stderrHandle.close() }
+    // 入力が無い操作にも空の標準入力を渡し、端末から起動したランチャーの TTY を CLI に引き継がない。
+    let stdinHandle: FileHandle
+    if let standardInput {
+      // 入力は実行するコマンドそのものなので、本人だけが読める権限で書く。
+      guard
+        fm.createFile(
+          atPath: stdinURL.path, contents: standardInput,
+          attributes: [.posixPermissions: 0o600])
+      else {
+        throw LaunchError.scriptExecutionFailed("Failed to write the cmux CLI input")
+      }
+      stdinHandle = try FileHandle(forReadingFrom: stdinURL)
+    } else {
+      stdinHandle = try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
+    }
+    defer { try? stdinHandle.close() }
 
+    // ログには操作の種類だけを残し、パス・端末 ID・入力は残さない。
+    let operation = arguments.first { !$0.hasPrefix("-") } ?? "cmux"
     let process = Process()
     process.executableURL = URL(fileURLWithPath: cliPath)
     process.arguments = arguments
+    process.environment = cmuxCLIEnvironment()
+    process.standardInput = stdinHandle
     process.standardOutput = stdoutHandle
     process.standardError = stderrHandle
     try process.run()
-    process.waitUntilExit()
+    guard waitForExit(process, timeout: timeout) else {
+      let message = "cmux \(operation) timed out after \(String(format: "%g", timeout))s"
+      logger.error("\(message, privacy: .public)")
+      throw LaunchError.scriptExecutionFailed(message)
+    }
     try? stdoutHandle.synchronize()
     try? stderrHandle.synchronize()
     let stdoutData = (try? Data(contentsOf: stdoutURL)) ?? Data()
     let stderrData = (try? Data(contentsOf: stderrURL)) ?? Data()
     guard process.terminationStatus == 0 else {
-      let stderrText = String(data: stderrData, encoding: .utf8)?
-        .trimmingCharacters(in: .whitespacesAndNewlines)
-      let message =
-        if let stderrText, !stderrText.isEmpty {
-          stderrText
-        } else {
-          "cmux CLI exited with status \(process.terminationStatus)"
-        }
-      logger.error("cmux CLI failed: \(message, privacy: .public)")
+      let message = cmuxErrorMessage(
+        fromStandardError: String(decoding: stderrData, as: UTF8.self),
+        status: process.terminationStatus
+      )
+      logger.error(
+        "cmux \(operation, privacy: .public) failed (status: \(process.terminationStatus)): \(message, privacy: .public)"
+      )
       throw LaunchError.scriptExecutionFailed(message)
     }
-    return String(data: stdoutData, encoding: .utf8)?
-      .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return String(decoding: stdoutData, as: UTF8.self)
+      .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  /// new-workspace の出力（例: "OK <UUID>"）からワークスペース ID を抽出する。
-  private static func parseWorkspaceID(from output: String) -> String? {
-    // "OK <UUID>" 形式
-    let parts = output.split(separator: " ", maxSplits: 1)
-    guard parts.count == 2, parts[0] == "OK" else { return nil }
-    return String(parts[1])
-  }
-
-  /// cmux で指定ディレクトリをカレントディレクトリとしてワークスペースを作成し、最前面にする。
-  private static func createCmuxWorkspaceWithCwd(path: String) throws {
-    let output = try executeCmuxCLI(["new-workspace", "--cwd", path])
-    // 作成したワークスペースを選択
-    if let wsID = parseWorkspaceID(from: output) {
-      _ = try? executeCmuxCLI(["select-workspace", "--workspace", wsID])
+  /// cmux CLI の stderr から、ログとエラーに使う文を取り出す。
+  ///
+  /// `--json` を付けた呼び出しは失敗を `{"code": …, "message": …}` で返すため、message と code を使う。
+  static func cmuxErrorMessage(fromStandardError text: String, status: Int32) -> String {
+    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let object = try? JSONSerialization.jsonObject(with: Data(trimmed.utf8)) as? [String: Any],
+      let message = object["message"] as? String, !message.isEmpty
+    {
+      if let code = object["code"] as? String, !code.isEmpty {
+        return "\(message) (\(code))"
+      }
+      return message
     }
-    activateCmux()
-  }
-
-  /// cmux でワークスペースを作成し、選択して最前面にする。
-  private static func createAndFocusCmuxWorkspace(command: String) throws {
-    let output = try executeCmuxCLI(["new-workspace", "--command", command])
-    // 作成したワークスペースを選択
-    if let wsID = parseWorkspaceID(from: output) {
-      _ = try? executeCmuxCLI(["select-workspace", "--workspace", wsID])
-    }
-    activateCmux()
+    return trimmed.isEmpty ? "cmux CLI exited with status \(status)" : trimmed
   }
 
   /// AppleScript で cmux を最前面化する（最小化解除含む）。

@@ -161,9 +161,9 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 - 実行ディレクトリはシェルエスケープして処理（スペースや`'`を含むパスに対応）
 - 空クエリでは最近使ったカスタムコマンドも履歴候補として再表示
 - カスタムコマンド履歴は `command://UUID` 識別子で管理し、現在登録されているコマンドだけ起動時クリーンアップで保持
-- AppleScript実行失敗時はエラーを検出し、Ghostty は `.command` 方式、cmux は CLI 方式へ自動フォールバック
-- cmux CLI は実行ファイルの存在と実行権限を確認してから ping し、CLI 起動失敗時や ping 無応答時もアプリ本体がクラッシュ・ハングしないように処理（短命プロセスの終了検出遅延を考慮して 5 秒上限）
-- cmux CLI の stdout/stderr は一時ファイルに分けて回収し、大きな stderr 出力でもデッドロックしないように処理。削除処理をファイルハンドル取得前に予約し、stderr 側のハンドル取得失敗時も FD と一時ファイルを残さない
+- AppleScript実行失敗時はエラーを検出し、Ghostty は `.command` 方式へ自動フォールバック
+- cmux CLI は実行ファイルの存在と実行権限を確認してから、アプリ（`app ping`）と端末を受け持つデーモン（`session current ping`）の両方に ping する。CLI 起動失敗時や無応答時もアプリ本体がクラッシュ・ハングしないように処理（ping は短命プロセスの終了検出遅延を考慮して 5 秒、ワークスペースの作成などの操作は 10 秒で打ち切る）
+- cmux CLI の stdout/stderr は一時ファイルに分けて回収し、大きな stderr 出力でもデッドロックしないように処理。実行するコマンドは引数に載せず、本人だけが読める一時ファイルから標準入力で渡す（パイプで渡すと、CLI が先に終わったときに SIGPIPE でランチャーが落ちるため）。削除処理をファイルハンドル取得前に予約し、stderr 側のハンドル取得失敗時も FD と一時ファイルを残さない
 - AppleScript 実行（`osascript`）の stderr Pipe ハンドルは取得直後に `defer` で close し、cmux CLI 経路と同じく FD リークを防止
 - `Process` の stdout/stderr 破棄には `FileHandle.nullDevice` を使わず、各プロセス専用の書き込み用 `/dev/null` ハンドルを使って短命 CLI の false negative を防止
 - デフォルトターミナル（macOSターミナル / iTerm2 / Warp / Ghostty / cmux）で実行
@@ -174,24 +174,28 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 
 #### ターミナル自動化方式
 
-2026年12月3日に、各端末の実機辞書と公式資料を確認しました。[Terminal の辞書を開く手順](https://support.apple.com/guide/terminal/trml1003/mac)
+2026年12月3日に、各端末の実機辞書と公式資料を確認しました。cmux だけは 2.0.0 への更新を受けて、2026年12月17日に確認し直しました。[Terminal の辞書を開く手順](https://support.apple.com/guide/terminal/trml1003/mac)
 
 | ターミナル | 実機のバージョン | コマンド実行方式 |
 |---|---|---|
 | Terminal.app | 2.15 | AppleScript の `do script` |
 | iTerm2 | 3.7.1 | AppleScript の `create window with default profile` + `write text` |
 | Ghostty | 1.4.0 | AppleScript の `new window` + `input text "...\n"`。失敗時は `.command` |
-| cmux | 0.65.2 | AppleScript の `new window` + `input text "...\n"`。失敗時は CLI / Socket API |
+| cmux | 2.0.0 | AppleScript の辞書がないため CLI。`workspace create --focus` で作った端末へ `terminal send` で入力 |
 | Warp | 0.2026.09.16.08.27.02 | AppleScript 辞書がないため `.command` |
 
-[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty の公式資料](https://ghostty.org/docs/features/applescript)と 1.4.0 の実機辞書で、現行の `new window` / `input text` を再確認しました。cmux の対応コマンドは[公式の辞書](https://github.com/manaflow-ai/cmux/blob/main/Resources/cmux.sdef)でも確認できます。cmux には `send key` がないため、改行を含めた `input text` で実行を確定します。対応する4端末のテンプレートは `osacompile` でも構文を確認しました。調査では端末へコマンドを送信していません。
+[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty の公式資料](https://ghostty.org/docs/features/applescript)と 1.4.0 の実機辞書で、現行の `new window` / `input text` を再確認しました。AppleScript を使う3端末のテンプレートは `osacompile` でも構文を確認しました。この調査では端末へコマンドを送信していません。
+
+cmux 2.0.0 は作り直された版です。AppleScript の辞書は標準スイートだけになり、`new window` や `input text` はなくなりました。0.x の CLI のコマンド（`new-workspace`、`select-workspace` など）も削除されています（[cmux の CLI 契約](https://github.com/manaflow-ai/cmux/blob/v2.0.0/docs/cli-contract.md#removed)）。そのため cmux は CLI だけで操作します。ディレクトリは `cmux open <ディレクトリ> --focus` で開き、フォルダ名のワークスペースができます。カスタムコマンドは、`cmux workspace create --focus` で作った端末へ `cmux terminal <端末ID> send --text - --wait none` で入力します。どちらも、フォーカスを動かさない指定で作ったワークスペースで、作業ディレクトリと送ったコマンドの実行結果を確かめ、確認後に閉じました。
 
 Warp は実機の `sdef` がエラー -192 となり、`Info.plist` の `NSAppleScriptEnabled` / `OSAScriptingDefinition` と `.sdef` ファイルもありません。[AppleScript の対応要望](https://github.com/warpdotdev/warp/issues/3364)は未完了です。[URI Scheme](https://docs.warp.dev/terminal/more-features/uri-scheme)は任意のコマンドを実行せず、[制御 CLI の仕様](https://github.com/warpdotdev/warp/blob/master/specs/warp-control-cli/PRODUCT.md)も入力の確定を対象外としているため、既存の `.command` 方式を維持します。
 
 - 作業ディレクトリの `~` は実行時に展開します。移動に失敗した場合、`;`・`||`・改行を含む複合コマンドも全体を実行しません。
 - AppleScript へ渡すコマンドと作業パスは、CR（復帰文字）もエスケープして保持します。
-- cmux でディレクトリを開く操作は CLI / Socket API を使います。CLI は Homebrew の配置を優先し、解決したアプリの同梱 CLI も探索するため、`~/Applications/cmux.app` でも利用できます。起動後のインストールにも追従します。
-- cmux でディレクトリを開く場合は Settings → Automation → Socket Control Mode を「Automation mode」に設定してください。CLI ping は正常終了を確認し、5 秒で打ち切ります。
+- cmux は 2.0 以降が必要です。2.0 には Socket Control Mode の設定項目がなく、cmux 側の設定の変更は要りません。
+- cmux の CLI は、見つけた cmux.app（`/Applications` → `~/Applications` の順）に同梱された `Contents/Resources/bin/cmux` を使います。2.0 の CLI は、アプリ向けの操作の送り先を自分を含むアプリから決めるため、PATH 上の `cmux`（Homebrew の配置など）は使いません。起動後のインストールにも追従します。
+- cmux へのカスタムコマンドは、シェルの起動を待たずに送ります。入力は端末に残り、シェルが起動後に読みます。cmux のプロンプト検出（`terminal wait --until prompt`）はシェル統合（OSC 133）に頼っており、統合が効かない環境では時間切れになるためです。
+- cmux の端末から起動したランチャー（`make dev` など）が受け継ぐ `CMUX_*` / `ACPMUX_*` は、CLI に渡しません。渡すと、操作の送り先が呼び出し元の端末に変わるためです。
 
 ### アップデート通知
 - GitHub Releases（`owayo/ignitero-launcher`）を確認し、新バージョンがあれば起動後に通知
@@ -450,7 +454,7 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 - Ghostty（インストール済みの場合）
 - cmux（インストール済みの場合）
 
-> **cmux を使用する場合**: ディレクトリを cmux で開く機能は CLI / Socket API を使うため、Settings → Automation → Socket Control Mode を「Automation mode」に設定してください。カスタムコマンド実行は AppleScript を優先し、失敗時のみ CLI へフォールバックします。
+> **cmux を使用する場合**: cmux 2.0 以降が必要です。ディレクトリはフォルダ名のワークスペースとして開きます。ディレクトリを開く操作とカスタムコマンドの実行は、cmux.app に同梱された CLI で行います。
 
 #### キャッシュ更新設定
 

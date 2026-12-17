@@ -240,16 +240,14 @@ struct LaunchServiceAppleScriptTests {
     #expect(script.contains("focused terminal of selected tab of w"))
   }
 
-  @Test func cmuxAppleScriptWithWorkingDirectory() {
+  @Test("cmux 2.x は AppleScript の辞書を持たないため、作業ディレクトリ付きでも AppleScript を作らない")
+  func cmuxHasNoAppleScriptWithWorkingDirectory() {
     let script = LaunchService.appleScript(
       for: .cmux,
       command: "npm run dev",
       workingDirectory: "/Users/test/app"
     )
-    #expect(script.contains("tell application \"cmux\""))
-    #expect(script.contains("set w to new window"))
-    #expect(script.contains("input text \"cd -- '/Users/test/app' && eval 'npm run dev'\\n\""))
-    #expect(script.contains("focused terminal of selected tab of w"))
+    #expect(script.isEmpty)
   }
 
   @Test func appleScriptEscapesDoubleQuotesInCommand() {
@@ -277,15 +275,6 @@ struct LaunchServiceAppleScriptTests {
       workingDirectory: "/Users/test/O'Neil Project"
     )
     #expect(script.contains("cd -- '/Users/test/O'\\\"'\\\"'Neil Project' && eval 'pwd'"))
-  }
-
-  @Test func cmuxAppleScriptEscapesWorkingDirectoryWithSingleQuote() {
-    let script = LaunchService.appleScript(
-      for: .cmux,
-      command: "pwd",
-      workingDirectory: "/Users/test/O'Neil Project"
-    )
-    #expect(script.contains("cd -- '/Users/test/O'\\\"'\\\"'Neil Project' && eval 'pwd'\\n"))
   }
 }
 
@@ -317,7 +306,7 @@ struct LaunchServiceAppleScriptEscapingEdgeCaseTests {
 
   @Test(
     "AppleScript の文字列に変換してもコマンドと作業パスの制御文字を保持する",
-    arguments: [TerminalType.terminal, .iterm2, .ghostty, .cmux], ["\r", "\r\n"])
+    arguments: [TerminalType.terminal, .iterm2, .ghostty], ["\r", "\r\n"])
   @MainActor
   func appleScriptCommandRoundTrips(terminal: TerminalType, lineBreak: String) throws {
     let command = "printf '%s' 'line\(lineBreak)break\n\\\"日本語'"
@@ -336,7 +325,7 @@ struct LaunchServiceAppleScriptEscapingEdgeCaseTests {
     var error: NSDictionary?
     let decoded = decoder.executeAndReturnError(&error).stringValue
     #expect(error == nil)
-    let suffix = terminal == .ghostty || terminal == .cmux ? "\n" : ""
+    let suffix = terminal == .ghostty ? "\n" : ""
     #expect(decoded == LaunchService.shellCommand(command, workingDirectory: directory) + suffix)
   }
 
@@ -386,16 +375,14 @@ struct LaunchServiceAppleScriptEscapingEdgeCaseTests {
     #expect(script.isEmpty)
   }
 
-  @Test func cmuxAppleScript() {
+  @Test("cmux 2.x は AppleScript を作らない（コマンドは CLI で実行する）")
+  func cmuxAppleScriptReturnsEmpty() {
     let script = LaunchService.appleScript(
       for: .cmux,
       command: "echo test",
       workingDirectory: nil
     )
-    #expect(script.contains("tell application \"cmux\""))
-    #expect(script.contains("set w to new window"))
-    #expect(script.contains("input text \"echo test\\n\""))
-    #expect(script.contains("focused terminal of selected tab of w"))
+    #expect(script.isEmpty)
   }
 }
 
@@ -666,11 +653,11 @@ struct LaunchServiceAppleScriptCoverageTests {
         workingDirectory: nil
       )
       switch terminal {
-      case .terminal, .iterm2, .ghostty, .cmux:
+      case .terminal, .iterm2, .ghostty:
         // AppleScript 対応ターミナルは非空を期待する。
         #expect(!script.isEmpty, "\(terminal) は空でない AppleScript を返すべき")
-      case .warp:
-        // AppleScript 非対応ターミナルは空文字列を返す。
+      case .warp, .cmux:
+        // AppleScript 非対応ターミナルは空文字列を返す（Warp は .command、cmux 2.x は CLI）。
         #expect(script.isEmpty, "\(terminal) は空文字列を返すべき")
       }
     }
@@ -678,7 +665,7 @@ struct LaunchServiceAppleScriptCoverageTests {
 
   @Test func appleScriptTerminalsContainActivate() {
     // AppleScript 対応ターミナルはすべて activate を含む。
-    let appleScriptTerminals: [TerminalType] = [.terminal, .iterm2, .ghostty, .cmux]
+    let appleScriptTerminals: [TerminalType] = [.terminal, .iterm2, .ghostty]
     for terminal in appleScriptTerminals {
       let script = LaunchService.appleScript(
         for: terminal,
@@ -689,7 +676,8 @@ struct LaunchServiceAppleScriptCoverageTests {
     }
   }
 
-  @Test func warpIsOnlyTerminalWithoutAppleScript() {
+  @Test("AppleScript を使わない端末は Warp と cmux だけ")
+  func onlyWarpAndCmuxHaveNoAppleScript() {
     let unsupported = TerminalType.allCases.filter { terminal in
       LaunchService.appleScript(
         for: terminal,
@@ -697,48 +685,19 @@ struct LaunchServiceAppleScriptCoverageTests {
         workingDirectory: nil
       ).isEmpty
     }
-    #expect(unsupported == [.warp])
+    #expect(unsupported == [.warp, .cmux])
   }
 
-  @Test("Ghostty と cmux は入力系 AppleScript API を使う")
-  func ghosttyAndCmuxUseInputTextAppleScriptAPI() {
-    for terminal in [TerminalType.ghostty, .cmux] {
-      let script = LaunchService.appleScript(
-        for: terminal,
-        command: "echo automation",
-        workingDirectory: nil
-      )
-      #expect(script.contains("set w to new window"))
-      #expect(script.contains("focused terminal of selected tab of w"))
-      #expect(script.contains("input text \"echo automation\\n\""))
-    }
-  }
-
-  @Test("cmux は Ghostty 専用の surface configuration API に依存しない")
-  func cmuxAppleScriptDoesNotRequireGhosttySurfaceConfiguration() {
+  @Test("Ghostty は入力系 AppleScript API を使う")
+  func ghosttyUsesInputTextAppleScriptAPI() {
     let script = LaunchService.appleScript(
-      for: .cmux,
-      command: "echo cmux",
-      workingDirectory: "/tmp/cmux project"
-    )
-
-    // cmux 0.64.20 の辞書には new surface configuration がないため、入力注入方式だけに留める。
-    #expect(script.contains("set w to new window"))
-    #expect(script.contains("input text \"cd -- '/tmp/cmux project' && eval 'echo cmux'\\n\""))
-    #expect(!script.contains("new surface configuration"))
-    #expect(!script.contains("with configuration"))
-  }
-
-  @Test("cmux は send key に依存せず input text の改行で実行を確定する")
-  func cmuxAppleScriptDoesNotRequireSendKey() {
-    let script = LaunchService.appleScript(
-      for: .cmux,
-      command: "echo cmux",
+      for: .ghostty,
+      command: "echo automation",
       workingDirectory: nil
     )
-
-    #expect(script.contains("input text \"echo cmux\\n\" to term"))
-    #expect(!script.contains("send key"))
+    #expect(script.contains("set w to new window"))
+    #expect(script.contains("focused terminal of selected tab of w"))
+    #expect(script.contains("input text \"echo automation\\n\""))
   }
 
   @Test("Ghostty は input text の改行で実行を確定し、追加の send key に依存しない")
@@ -1254,8 +1213,8 @@ struct LaunchServiceAppleScriptEscapingBoundaryTests {
         command: "",
         workingDirectory: nil
       )
-      // Warp のみ空文字列を返す。
-      if terminal == .warp {
+      // AppleScript を使わない Warp と cmux 2.x だけが空文字列を返す。
+      if terminal == .warp || terminal == .cmux {
         #expect(script.isEmpty)
       } else {
         #expect(!script.isEmpty)
@@ -1330,7 +1289,7 @@ struct LaunchServiceAppleScriptPropertiesTests {
 
   @Test("AppleScript 対応ターミナルはコマンドが空でも非空文字列を返す")
   func appleScriptIsNonEmptyForSupportedTerminals() {
-    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty, .cmux]
+    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty]
     for terminal in supported {
       let script = LaunchService.appleScript(
         for: terminal,
@@ -1341,13 +1300,12 @@ struct LaunchServiceAppleScriptPropertiesTests {
     }
   }
 
-  @Test("Warp 以外のすべての AppleScript はターミナル名を tell する")
+  @Test("AppleScript を作る端末はすべてターミナル名を tell する")
   func appleScriptTellsTerminalApplication() {
     let mapping: [TerminalType: String] = [
       .terminal: "Terminal",
       .iterm2: "iTerm",
       .ghostty: "Ghostty",
-      .cmux: "cmux",
     ]
     for (terminal, expectedAppName) in mapping {
       let script = LaunchService.appleScript(
@@ -1364,7 +1322,7 @@ struct LaunchServiceAppleScriptPropertiesTests {
 
   @Test("AppleScript 対応ターミナルは作業ディレクトリ付与時に cd が含まれる")
   func appleScriptIncludesCdWhenWorkingDirectorySupplied() {
-    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty, .cmux]
+    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty]
     for terminal in supported {
       let script = LaunchService.appleScript(
         for: terminal,
@@ -1401,8 +1359,8 @@ struct LaunchServiceAppleScriptPropertiesTests {
         ),
         (
           .cmux,
-          ["tell application \"cmux\"", "new window", "input text \"echo matrix\\n\" to term"],
-          ["do script", "write text"]
+          [],
+          ["tell application", "do script", "write text", "input text"]
         ),
         (
           .warp,
@@ -1418,8 +1376,9 @@ struct LaunchServiceAppleScriptPropertiesTests {
         workingDirectory: nil
       )
 
-      if entry.terminal == .warp {
-        #expect(script.isEmpty, "Warp は AppleScript 辞書非対応のため空文字列を返すべき")
+      if entry.terminal == .warp || entry.terminal == .cmux {
+        // Warp と cmux 2.x は AppleScript 辞書非対応のため空文字列を返す。
+        #expect(script.isEmpty, "\(entry.terminal) は空文字列を返すべき")
       } else {
         #expect(!script.isEmpty, "\(entry.terminal) は AppleScript を返すべき")
       }

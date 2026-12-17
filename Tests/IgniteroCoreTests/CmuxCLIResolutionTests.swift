@@ -21,42 +21,35 @@ struct CmuxCLIResolutionTests {
     let app = root.appendingPathComponent("Home/Applications/cmux.app")
     let cli = app.appendingPathComponent("Contents/Resources/bin/cmux")
 
-    let missing = LaunchService.resolveCmuxCLIPath(applicationPath: app.path, preferredPaths: [])
-    #expect(!LaunchService.runCmuxPing(cliPath: missing))
+    let resolved = LaunchService.bundledCmuxCLIPath(applicationPath: app.path)
+    #expect(resolved == cli.path)
+    #expect(!LaunchService.runCmuxPing(cliPath: resolved))
     try makeCLI(at: cli, executable: true)
-    let installed = LaunchService.resolveCmuxCLIPath(applicationPath: app.path, preferredPaths: [])
-    #expect(LaunchService.runCmuxPing(cliPath: installed))
+    #expect(LaunchService.runCmuxPing(cliPath: resolved))
   }
 
-  @Test("実行不能な優先 CLI を飛ばして同梱 CLI を使用する")
-  func skipsNonExecutablePreferredCLI() throws {
+  @Test("PATH 上の cmux ではなく、解決したアプリに同梱された CLI を使う")
+  func usesCLIBundledInResolvedApplication() {
+    // cmux 2.x の CLI は、アプリ向けの操作の送り先を自分を含むアプリバンドルから求める。
+    #expect(
+      LaunchService.bundledCmuxCLIPath(applicationPath: "/Applications/cmux.app")
+        == "/Applications/cmux.app/Contents/Resources/bin/cmux")
+    #expect(
+      LaunchService.bundledCmuxCLIPath(applicationPath: "/Users/someone/Applications/cmux.app")
+        == "/Users/someone/Applications/cmux.app/Contents/Resources/bin/cmux")
+  }
+
+  @Test("同梱 CLI に実行権限がなければ ping は失敗する")
+  func nonExecutableBundledCLIFailsPing() throws {
     let root = FileManager.default.temporaryDirectory
       .appendingPathComponent("ignitero-cmux-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: root) }
     let app = root.appendingPathComponent("cmux.app")
     let cli = app.appendingPathComponent("Contents/Resources/bin/cmux")
-    let preferred = root.appendingPathComponent("bin/cmux")
-    try makeCLI(at: cli, executable: true)
-    try makeCLI(at: preferred, executable: false)
+    try makeCLI(at: cli, executable: false)
 
-    let selected = LaunchService.resolveCmuxCLIPath(
-      applicationPath: app.path, preferredPaths: [preferred.path])
-    #expect(selected == cli.path)
-    #expect(LaunchService.runCmuxPing(cliPath: selected))
-  }
-
-  @Test("実行可能な Homebrew 候補の優先順位を維持する")
-  func preservesPreferredCLIOrder() throws {
-    let root = FileManager.default.temporaryDirectory
-      .appendingPathComponent("ignitero-cmux-\(UUID().uuidString)")
-    defer { try? FileManager.default.removeItem(at: root) }
-    let first = root.appendingPathComponent("first/cmux")
-    let second = root.appendingPathComponent("second/cmux")
-    try makeCLI(at: first, executable: true)
-    try makeCLI(at: second, executable: true)
-    let selected = LaunchService.resolveCmuxCLIPath(
-      applicationPath: root.appendingPathComponent("cmux.app").path,
-      preferredPaths: [first.path, second.path])
-    #expect(selected == first.path)
+    #expect(
+      !LaunchService.runCmuxPing(
+        cliPath: LaunchService.bundledCmuxCLIPath(applicationPath: app.path)))
   }
 }
