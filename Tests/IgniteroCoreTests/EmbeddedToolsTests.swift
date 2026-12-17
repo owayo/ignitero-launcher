@@ -38,7 +38,7 @@ struct EmbeddedToolsTests {
   }
   @Test func nullAndZeroUsageRemainDistinct() throws {
     let snapshot = try fixture()
-    #expect(snapshot.report.accounts.count == 2)
+    #expect(snapshot.report.accounts.count == 3)
     #expect(snapshot.report.accounts[0].five_hour?.used_percent == 0)
     #expect(snapshot.report.accounts[0].weekly?.used_percent == nil)
     #expect(snapshot.report.accounts[0].displayName == "Home")
@@ -48,6 +48,22 @@ struct EmbeddedToolsTests {
     #expect(unknown.title(fallback: "長期枠") == "長期枠")
     #expect(snapshot.report.accounts[1].ok == false)
     #expect(snapshot.report.accounts[1].error == "Session expired")
+  }
+  @Test func grokRefusalAndFableResetsDecodeLikeAIUsage() throws {
+    // Rust 側のテストも同じ JSON を ai-usage の Report として読む。
+    let snapshot = try fixture()
+    let now = try #require(AIUsageDate.parse("2026-10-31T10:00:00Z"))
+    // Fable の付与は JSON に残るが、週間枠を回復しないので手動リセットとして数えない。
+    let claude = snapshot.report.accounts[0]
+    #expect(claude.manual_resets?.map(\.kind) == ["five_hour", "fable"])
+    #expect(AIUsageManualResets.summarize(claude.manual_resets ?? [], now: now).isEmpty)
+    // 使用率を返さない Grok Free は枠を持たず、24 時間枠の拒否の記録だけを持つ。
+    let grok = snapshot.report.accounts[2]
+    #expect(grok.five_hour == nil && grok.weekly == nil)
+    let observation = try #require(grok.limit_observation)
+    #expect(observation.model == "grok-test")
+    #expect(observation.used_tokens == 615_636 && observation.limit_tokens == 600_000)
+    #expect(AIUsageRefusal(observation, now: now)?.ageText == "5分前に拒否")
   }
   @Test func closeAndReplacementRejectLateUsageResults() async throws {
     let service = ControlledToolsService()
@@ -86,7 +102,7 @@ struct EmbeddedToolsTests {
     await service.waitForCalls(2)
     await service.finishUsage(1, .failure(EmbeddedToolsError.failure("offline")))
     await model.waitForIdle()
-    #expect(model.usage?.report.accounts.count == 2)
+    #expect(model.usage?.report.accounts.count == 3)
     #expect(model.errorMessage == "offline")
     #expect(await service.refreshes == [false, true])
   }

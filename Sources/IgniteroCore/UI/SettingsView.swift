@@ -208,12 +208,19 @@ struct GeneralSettingsTab: View {
   }
 }
 
+// MARK: - フォルダ選択
+
+/// 環境に `directoryChooser` が注入されていないときのフォルダ選択。
+/// 親ウィンドウを持たないので、従来どおりアプリモーダルで出す。
+@MainActor private let fallbackDirectoryChooser = DirectoryChooser()
+
 // MARK: - ディレクトリタブ
 
 /// ディレクトリタブ: 登録ディレクトリの追加・編集・削除。
 struct DirectoriesSettingsTab: View {
 
   @Bindable var viewModel: SettingsViewModel
+  @Environment(\.directoryChooser) private var directoryChooser
   @State private var errorMessage: String?
 
   var body: some View {
@@ -285,19 +292,15 @@ struct DirectoriesSettingsTab: View {
   }
 
   private func addDirectory() {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
-    panel.allowsMultipleSelection = false
-    panel.message = "登録するディレクトリを選択してください"
-
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-
-    do {
-      let added = try viewModel.registerDirectory(at: url.path)
-      errorMessage = added ? nil : "このディレクトリは登録済みです"
-    } catch {
-      errorMessage = "ディレクトリの追加に失敗しました"
+    (directoryChooser ?? fallbackDirectoryChooser).chooseDirectory(
+      message: "登録するディレクトリを選択してください"
+    ) { url in
+      do {
+        let added = try viewModel.registerDirectory(at: url.path)
+        errorMessage = added ? nil : "このディレクトリは登録済みです"
+      } catch {
+        errorMessage = "ディレクトリの追加に失敗しました"
+      }
     }
   }
 }
@@ -454,6 +457,7 @@ private struct CommandFields: View {
   @Binding var alias: String
   @Binding var command: String
   @Binding var workingDirectory: String
+  @Environment(\.directoryChooser) private var directoryChooser
 
   var body: some View {
     Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
@@ -484,18 +488,17 @@ private struct CommandFields: View {
   }
 
   private func chooseDirectory() {
-    let panel = NSOpenPanel()
-    panel.canChooseFiles = false
-    panel.canChooseDirectories = true
-    panel.allowsMultipleSelection = false
-    panel.prompt = "選択"
-    panel.message = "作業ディレクトリを選択してください"
+    var initialDirectory: URL?
     if !workingDirectory.isEmpty {
       let expanded = NSString(string: workingDirectory).expandingTildeInPath
       let url = URL(fileURLWithPath: expanded)
-      panel.directoryURL = DirectoryPathResolver.nearestDirectory(to: url)
+      initialDirectory = DirectoryPathResolver.nearestDirectory(to: url)
     }
-    if panel.runModal() == .OK, let url = panel.url {
+    (directoryChooser ?? fallbackDirectoryChooser).chooseDirectory(
+      message: "作業ディレクトリを選択してください",
+      prompt: "選択",
+      initialDirectory: initialDirectory
+    ) { url in
       workingDirectory = url.path
     }
   }

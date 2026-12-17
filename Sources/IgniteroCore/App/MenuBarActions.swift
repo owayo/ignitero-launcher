@@ -45,14 +45,13 @@ public final class MenuBarActions {
   public var onRebuildCache: (@MainActor @Sendable () async -> Void)?
   public var onShowAIUsage: (@MainActor @Sendable () -> Void)?
   public var onCaptureText: (@MainActor @Sendable () -> Void)?
+  /// 設定画面を開く実体処理（AppCoordinator が注入し、ランチャーを閉じてから設定ウィンドウを出す）。
+  public var onOpenSettings: (@MainActor @Sendable () -> Void)?
 
   // MARK: - 状態
 
   /// キャッシュ再構築中かどうか
   public private(set) var isRebuildingCache: Bool = false
-
-  /// 設定ウィンドウが開いているかどうか
-  public var isSettingsOpen: Bool = false
 
   // MARK: - 初期化
 
@@ -86,7 +85,7 @@ public final class MenuBarActions {
           await self.rebuildCache()
         }
       },
-      MenuBarItem(id: "settings", title: "設定") { [weak self] in
+      MenuBarItem(id: "settings", title: "設定…") { [weak self] in
         self?.openSettings()
       },
       MenuBarItem(id: "ai-usage", title: "AI利用枠…") { [weak self] in self?.onShowAIUsage?() },
@@ -127,13 +126,15 @@ public final class MenuBarActions {
   }
 
   /// 設定ウィンドウを開く。
+  ///
+  /// 実体は `onOpenSettings` で注入された `AppCoordinator.openSettings()`。
+  /// メニューバー・ランチャーの歯車・ランチャーの ⌘, は同じ入口を通る。
   public func openSettings() {
-    isSettingsOpen = true
-  }
-
-  /// 設定ウィンドウを閉じる。
-  public func closeSettings() {
-    isSettingsOpen = false
+    if let onOpenSettings {
+      onOpenSettings()
+    } else {
+      Self.logger.error("onOpenSettings is not configured; settings not opened")
+    }
   }
 
   /// アプリケーションを終了する。

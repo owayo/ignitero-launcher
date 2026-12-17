@@ -72,6 +72,9 @@ public final class AppCoordinator {
   /// 設定ビューモデル
   public let settingsViewModel: SettingsViewModel
 
+  /// 設定ウィンドウの表示（テスト時はスパイに差し替える）
+  public let settingsPresenter: any SettingsPresenting
+
   /// ランチャーパネル
   public let launcherPanel: LauncherPanel
 
@@ -103,6 +106,8 @@ public final class AppCoordinator {
   ///   - directoryScanner: ディレクトリスキャナー（テスト時に差し替え可能）
   ///   - selectionHistory: 選択履歴（テスト時に差し替え可能）
   ///   - urlSession: HTTP セッション（テスト時に差し替え可能）
+  ///   - settingsPresenter: 設定ウィンドウの表示（テスト時に差し替え可能。nil なら
+  ///     `SettingsWindowController` を作り、アプリの活性化ポリシーを実際に操作する）
   public init(
     settingsManager: SettingsManager? = nil,
     cacheDatabase: (any CacheDatabaseProtocol)? = nil,
@@ -112,6 +117,7 @@ public final class AppCoordinator {
     directoryScanner: (any DirectoryScannerProtocol)? = nil,
     selectionHistory: SelectionHistory? = nil,
     urlSession: (any URLSessionProtocol)? = nil,
+    settingsPresenter: (any SettingsPresenting)? = nil,
     shortcutDebounceInterval: Duration = .milliseconds(300)
   ) {
     // コアサービスを初期化する
@@ -195,6 +201,7 @@ public final class AppCoordinator {
     settingsVM.installedEditors = self.launchService.availableEditors().filter { $0.installed }
     settingsVM.installedTerminals = self.launchService.availableTerminals().filter { $0.installed }
     self.settingsViewModel = settingsVM
+    self.settingsPresenter = settingsPresenter ?? SettingsWindowController(viewModel: settingsVM)
 
     // パネル群を初期化する
     self.launcherPanel = LauncherPanel()
@@ -246,6 +253,7 @@ public final class AppCoordinator {
     }
     menuBarActions.onShowAIUsage = { [weak self] in self?.showAIUsage() }
     menuBarActions.onCaptureText = { [weak self] in self?.startOCR() }
+    menuBarActions.onOpenSettings = { [weak self] in self?.openSettings() }
 
     wm.onShowLauncher = { [weak self] in
       guard let self else { return }
@@ -272,12 +280,7 @@ public final class AppCoordinator {
 
     // ピッカーを全て閉じるコールバック（ショートカットでトグル時に使用）
     wm.onCloseAllPickers = { [weak self] in
-      guard let self else { return }
-      self.editorPickerPanel.dismissPanel()
-      self.terminalPickerPanel.dismiss()
-      self.emojiPickerPanel.dismissPanel()
-      self.ocrCoordinator.cancel()
-      self.embeddedToolsCoordinator.close()
+      self?.closeTransientPanels()
     }
   }
 
@@ -460,6 +463,13 @@ public final class AppCoordinator {
   private func handleLauncherKeyEvent(_ event: NSEvent) -> Bool {
     Self.logger.debug(
       "Key event: keyCode=\(event.keyCode), modifiers=\(event.modifierFlags.rawValue)")
+    if Self.isOpenSettingsShortcut(event) {
+      // 押しっぱなしの連続入力では開き直さない
+      if !event.isARepeat {
+        openSettings()
+      }
+      return true
+    }
     switch event.keyCode {
     case 126:  // 上矢印キー
       launcherViewModel.moveSelectionUp()
@@ -499,6 +509,14 @@ public final class AppCoordinator {
     }
   }
 
+  /// ⌘, （macOS の「設定を開く」の標準ショートカット）かどうか。
+  ///
+  /// キーコードではなく入力文字で判定する。Dvorak などの配列ではカンマのキーの位置が違う。
+  static func isOpenSettingsShortcut(_ event: NSEvent) -> Bool {
+    let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+    return modifiers == .command && event.charactersIgnoringModifiers == ","
+  }
+
   /// 特殊キーアクションを実行する。
   private func handleSpecialKeyAction(_ action: SpecialKeyAction) {
     switch action {
@@ -531,6 +549,27 @@ public final class AppCoordinator {
     launcherViewModel.clearSearch()
     windowManager.resizeForContent(launcherViewModel.layoutState)
     windowManager.hideLauncher()
+  }
+
+  /// 設定画面を開く。メニューバー・ランチャーの歯車・ランチャーの ⌘, の共通の入口。
+  ///
+  /// ランチャー（`.statusBar` レベル）とピッカー・AI 利用枠・OCR を先に閉じる。ランチャーを
+  /// 残すと通常レベルの設定ウィンドウの上に重なり、キーボードの入力もランチャーに残る。
+  /// ピッカー・AI 利用枠・OCR は Option+Space で閉じるのと同じく、一時的な画面として閉じる。
+  public func openSettings() {
+    dismissLauncher()
+    closeTransientPanels()
+    windowManager.hidePicker()
+    settingsPresenter.present()
+  }
+
+  /// ピッカー・AI 利用枠・OCR を閉じる（ランチャーのトグル・設定を開くときに使う）。
+  private func closeTransientPanels() {
+    editorPickerPanel.dismissPanel()
+    terminalPickerPanel.dismiss()
+    emojiPickerPanel.dismissPanel()
+    ocrCoordinator.cancel()
+    embeddedToolsCoordinator.close()
   }
 
   public func startOCR() {
@@ -735,7 +774,7 @@ public final class AppCoordinator {
         }
       },
       onOpenSettings: { [weak self] in
-        self?.menuBarActions.openSettings()
+        self?.openSettings()
       }
     )
 

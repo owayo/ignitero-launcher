@@ -21,6 +21,20 @@ final class IgniteroAppDelegate: NSObject, NSApplicationDelegate {
   func applicationWillTerminate(_ notification: Notification) {
     sharedCoordinator.shutdown()
   }
+
+  /// 設定ウィンドウを閉じてもメニューバー常駐を続ける。
+  func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    false
+  }
+
+  /// 設定を開いている間は Dock に出る。Dock のアイコンを押したら設定ウィンドウを手前に出す。
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool)
+    -> Bool
+  {
+    guard sharedCoordinator.settingsPresenter.isOpen else { return true }
+    sharedCoordinator.settingsPresenter.present()
+    return false
+  }
 }
 
 // MARK: - エントリポイント
@@ -86,8 +100,9 @@ enum IgniteroLauncherMain {
 
 struct IgniteroApp: App {
   @NSApplicationDelegateAdaptor(IgniteroAppDelegate.self) var appDelegate
-  @Environment(\.openWindow) private var openWindow
 
+  // 設定ウィンドウは SwiftUI のシーンにせず、AppCoordinator の SettingsWindowController が持つ。
+  // 開いている間だけ Dock に出す・フォルダ選択をシートにする等、ウィンドウそのものを扱うため。
   var body: some Scene {
     MenuBarExtra {
       Button("ウィンドウを表示") {
@@ -109,9 +124,8 @@ struct IgniteroApp: App {
 
       Divider()
 
-      Button("設定...") {
-        NSApp.activate(ignoringOtherApps: true)
-        openWindow(id: "settings")
+      Button("設定…") {
+        sharedCoordinator.menuBarActions.openSettings()
       }
       .keyboardShortcut(",")
 
@@ -123,19 +137,7 @@ struct IgniteroApp: App {
       .keyboardShortcut("q")
     } label: {
       MenuBarLabel()
-        .onChange(of: sharedCoordinator.menuBarActions.isSettingsOpen) { _, isOpen in
-          if isOpen {
-            NSApp.activate(ignoringOtherApps: true)
-            openWindow(id: "settings")
-            sharedCoordinator.menuBarActions.isSettingsOpen = false
-          }
-        }
     }
-
-    Window("設定 - Ignitero", id: "settings") {
-      SettingsView(viewModel: sharedCoordinator.settingsViewModel)
-    }
-    .defaultSize(width: 520, height: 400)
   }
 
   fileprivate static func loadMenuBarIcon() -> NSImage? {

@@ -68,8 +68,9 @@ public final class OCRResultPanel: NSPanel, NSWindowDelegate {
     } else {
       center()
     }
+    // 窓を前に出してからアクティブにする (AI 利用枠のパネルと同じ。NSApp.activate() は通らない)
     makeKeyAndOrderFront(nil)
-    NSApp.activate()
+    SystemApplicationActivator.bringToFront()
   }
 }
 

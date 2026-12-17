@@ -110,7 +110,37 @@ public enum AIUsageCountdown {
   }
 }
 
-/// ai-usage が返す日時 (`to_rfc3339()`。小数秒は 0・3・6・9 桁) の解析。
+/// 枠のリセット。残り時間とリセット日時は同じ段階で塗る (ai-usage の TUI と statusline の
+/// `--reset-at` と同じ。日時を灰色にすると、残り時間と色が食い違う)。
+public struct AIUsageWindowReset: Equatable, Sendable {
+  /// リセット日時。
+  public let date: Date
+  /// リセットまでの残り秒数 (0 方向へ切り捨て)。
+  public let remainingSeconds: Int
+  /// 残り時間と日時の段階。nil は周期が分からず、控えめな色で描く。
+  public let level: AIUsageLevel?
+
+  /// リセット日時を読めない枠は nil (「リセット時刻不明」と書く)。
+  public init?(window: AIUsageWindow, isShortSlot: Bool, provider: String, now: Date) {
+    guard let date = AIUsageDate.parse(window.resets_at) else { return nil }
+    self.date = date
+    remainingSeconds = AIUsageCountdown.remainingSeconds(until: date, now: now)
+    level = AIUsageCountdown.level(
+      remainingSeconds: remainingSeconds,
+      period: AIUsagePeriod.resolve(kind: window.kind, isShortSlot: isShortSlot, provider: provider)
+    )
+  }
+
+  /// 残り時間の表記 (「あと3日23時間」)。
+  public var countdownText: String { AIUsageCountdown.text(remainingSeconds: remainingSeconds) }
+
+  /// リセット日時の表記 (「12/21 月 09:00」)。
+  public func dateText(now: Date, calendar: Calendar = AIUsageDate.calendar) -> String {
+    AIUsageDate.dateTimeText(date, now: now, calendar: calendar)
+  }
+}
+
+/// ai-usage が返す日時 (`to_rfc3339()`。小数秒は 0・3・6・9 桁) の解析と表記。
 public enum AIUsageDate {
   private static let fractional = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
   private static let whole = Date.ISO8601FormatStyle()
@@ -119,13 +149,115 @@ public enum AIUsageDate {
     guard let text else { return nil }
     return (try? fractional.parse(text)) ?? (try? whole.parse(text))
   }
+
+  /// 日付と曜日を数える暦。ai-usage (chrono の Local) と同じく、ローカル時刻のグレゴリオ暦。
+  /// 利用者の暦が和暦などでも年を西暦で書くため、`Calendar.current` をそのまま使わない。
+  public static var calendar: Calendar {
+    var calendar = Calendar(identifier: .gregorian)
+    calendar.timeZone = .autoupdatingCurrent
+    return calendar
+  }
+
+  /// リセット日時・手動リセットの期限・拒否の日時の表記。ai-usage の `format_reset_at` と同じく
+  /// 日本語の曜日を付け、今年なら「12/01 火 04:49」、別の年なら「2027/12/01 水 04:49」とする
+  /// (年を出すのは TUI と同じく別の年だけ)。
+  public static func dateTimeText(
+    _ date: Date, now: Date, calendar: Calendar = AIUsageDate.calendar
+  ) -> String {
+    let sameYear = calendar.component(.year, from: date) == calendar.component(.year, from: now)
+    let day: Date.FormatString =
+      sameYear
+      ? "\(month: .twoDigits)/\(day: .twoDigits)"
+      : "\(year: .defaultDigits)/\(month: .twoDigits)/\(day: .twoDigits)"
+    let time: Date.FormatString =
+      "\(hour: .twoDigits(clock: .twentyFourHour, hourCycle: .zeroBased)):\(minute: .twoDigits)"
+    func text(_ format: Date.FormatString) -> String {
+      date.formatted(
+        Date.VerbatimFormatStyle(format: format, timeZone: calendar.timeZone, calendar: calendar))
+    }
+    // ロケールに関係なく、ai-usage と同じ 1 文字の曜日にする。
+    let weekday = ["日", "月", "火", "水", "木", "金", "土"][calendar.component(.weekday, from: date) - 1]
+    return "\(text(day)) \(weekday) \(text(time))"
+  }
+}
+
+// MARK: - 使用率
+
+/// 使用率の表記。
+public enum AIUsagePercent {
+  /// 使用率が不明な枠に書く文字 (ai-usage の `usage unknown`)。消灯したバーや「0%」は実測の 0% と
+  /// 見分けられないため、不明な枠にはバーも描かない。
+  public static let unknownText = "使用率不明"
+
+  /// 表示に使う使用率。null と有限でない値は不明 (nil) とし、実測の 0% と区別する。
+  public static func measured(_ percent: Double?) -> Double? {
+    percent.flatMap { $0.isFinite ? $0 : nil }
+  }
+
+  /// 使用率の表記 (「82%」「12.5%」)。不明なら ``unknownText``。
+  public static func text(_ percent: Double?) -> String {
+    guard let percent = measured(percent) else { return unknownText }
+    return "\(percent.formatted(.number.precision(.fractionLength(0...1))))%"
+  }
+}
+
+// MARK: - Grok の拒否の記録
+
+/// Grok のモデル別 24 時間枠で拒否された記録 (ai-usage の `limit_observation`) の表示。
+///
+/// 拒否は過去の出来事で、現在の使用率も回復の時刻も分からない。「いま制限中」と読める赤やバーは
+/// 使わず、使用率は不明と書いたうえで、拒否からの経過を ai-usage の REFUSAL と同じ黄で示す。
+/// トークン数は拒否のときにサーバーが返した値で、ライブの値ではない。
+public struct AIUsageRefusal: Equatable, Sendable {
+  /// 拒否の記録の段階。ai-usage の REFUSAL は使用率の Caution と同じ色 (太字にしない)。
+  public static let level: AIUsageLevel = .caution
+
+  public let model: String
+  public let observedAt: Date
+  /// 拒否からの経過秒数 (0 方向へ切り捨て)。
+  public let ageSeconds: Int
+  public let usedTokens: UInt64
+  public let limitTokens: UInt64
+
+  /// 日時を読めない記録・未来の記録・24 時間を過ぎた記録は nil を返して表示しない
+  /// (ai-usage の `limit_observation_age` と同じく 0〜86400 秒の両端を含む)。
+  /// 表示から消えても、その枠が使えるようになったとは限らない。
+  public init?(_ observation: AIUsageLimitObservation, now: Date) {
+    guard let observed = AIUsageDate.parse(observation.observed_at) else { return nil }
+    // 拒否の時刻から now までを、残り時間と同じ切り捨てで数える。
+    let seconds = AIUsageCountdown.remainingSeconds(until: now, now: observed)
+    guard (0...86_400).contains(seconds) else { return nil }
+    model = observation.model
+    observedAt = observed
+    ageSeconds = seconds
+    usedTokens = observation.used_tokens
+    limitTokens = observation.limit_tokens
+  }
+
+  /// 経過の表記 (「5分前に拒否」)。
+  public var ageText: String { Self.ageText(seconds: ageSeconds) }
+
+  /// サーバーが返したトークン数の表記 (「サーバーの報告 120/100 トークン」)。
+  public var tokensText: String { "サーバーの報告 \(usedTokens)/\(limitTokens) トークン" }
+
+  /// 経過の表記。ai-usage の `<1m` / `Nm` / `Nh` と同じく切り捨てで数え、1 分未満は「たった今拒否」、
+  /// 1 時間未満は「N分前に拒否」、それ以上は「N時間前に拒否」とする。
+  public static func ageText(seconds: Int) -> String {
+    if seconds < 60 { return "たった今拒否" }
+    if seconds < 3_600 { return "\(seconds / 60)分前に拒否" }
+    return "\(seconds / 3_600)時間前に拒否"
+  }
 }
 
 // MARK: - 手動リセット
 
-/// 手動リセットの種類。ai-usage の `ResetKind` と同じ 4 種類で、未知の値は ``other``。
+/// 手動リセットの種類。ai-usage の `ResetKind` と同じ 5 種類で、未知の値は ``other``。
+/// ai-usage も新しい版が足した種類を `other` として読み、表示しない。
 public enum AIUsageResetKind: CaseIterable, Sendable {
   case full
+  /// Claude の Fable のリセット。Fable の上限をリセットし、今週の Fable の使用量を
+  /// 週間上限の計算から外す。週間枠そのものは回復しない。
+  case fable
   case fiveHour
   case weekly
   case other
@@ -133,23 +265,24 @@ public enum AIUsageResetKind: CaseIterable, Sendable {
   public init(kind: String?) {
     switch kind {
     case "full": self = .full
+    case "fable": self = .fable
     case "five_hour": self = .fiveHour
     case "weekly": self = .weekly
     default: self = .other
     }
   }
 
-  public var title: String {
+  /// 通常の週間枠そのものを回復する種類か (ai-usage の `restores_weekly_window`)。
+  /// 手動リセットの表示はこの種類だけを数える。種類を足したら、ここで表示に含めるかを決める。
+  public var restoresWeeklyWindow: Bool {
     switch self {
-    case .full: "全枠"
-    case .fiveHour: "5時間"
-    case .weekly: "1週間"
-    case .other: "その他"
+    case .full, .weekly: true
+    case .fable, .fiveHour, .other: false
     }
   }
 }
 
-/// 種類と一時停止の有無ごとにまとめた手動リセット。
+/// 週間枠を回復する手動リセットを、利用できるものと一時停止中のものに分けて数えた結果。
 public struct AIUsageResetGroup: Equatable, Sendable {
   public struct Deadline: Equatable, Sendable {
     /// 有効期限。nil は不明。
@@ -158,64 +291,67 @@ public struct AIUsageResetGroup: Equatable, Sendable {
     public let count: UInt64
   }
 
-  public let kind: AIUsageResetKind
   public let paused: Bool
   /// 残回数の合計。1 件でも不明なら nil (取得できた 0 回と区別する)。
   public let total: UInt64?
   /// 有効期限ごとの残回数。期限不明を先頭に、期限の早い順。残回数 0 の付与分は含めない。
   public let deadlines: [Deadline]
 
-  /// 一覧の行の表記 (「全枠 2回」「全枠 停止中 1回」「5時間 不明」)。
+  /// 一覧の行の表記 (「2回」「停止中 1回」「不明」)。週間枠を回復するものだけを数えるので、
+  /// 種類名は付けない。ai-usage の `?` は「不明」と書く。
   public var countText: String {
-    let label = paused ? "\(kind.title) 停止中" : kind.title
-    return "\(label) \(total.map { "\($0)回" } ?? "不明")"
+    let count = total.map { "\($0)回" } ?? "不明"
+    return paused ? "停止中 \(count)" : count
   }
+
+  /// 付与分ごとの期限を並べるか。合計が不明なら内訳を出さない (ai-usage の table・TUI と同じ)。
+  public var showsDeadlines: Bool { (total ?? 0) > 0 }
 }
 
 /// 手動リセットの集計と有効期限の判定。ai-usage の `render/manual_resets.rs` と同じ規則。
 public enum AIUsageManualResets {
-  /// 種類 (全枠・5時間・1週間・その他) と一時停止の有無でまとめる。
+  /// 週間枠を回復する付与分 (完全リセットと週間枠だけのリセット) を、利用できるもの・
+  /// 一時停止中のものの順に数える。
   ///
+  /// 完全リセットと週間枠だけのリセットは種類名を付けずに 1 つの回数にまとめる。Claude は
+  /// 同じ付与でも、5 時間枠を使っていないアカウントでは週間枠だけのリセットとして返すため。
+  /// Fable・5 時間枠だけ・その他 (未知の種類を含む) のリセットは数えない。
   /// 期限を過ぎた付与分は数えない (キャッシュが古くても失効分を残回数に含めない)。
-  /// 通常の付与分のグループは、該当が無くても残回数 0 として残す。一時停止中のグループは
-  /// 残回数が 0 のときは出さない。
+  /// 残りが 0 回のグループは出さない。回数が不明なグループは 0 回と区別して残す。
   public static func summarize(_ resets: [AIUsageReset], now: Date) -> [AIUsageResetGroup] {
     var groups: [AIUsageResetGroup] = []
-    for kind in AIUsageResetKind.allCases {
-      let entries = resets.filter { AIUsageResetKind(kind: $0.kind) == kind }
-      if entries.isEmpty { continue }
-      for paused in [false, true] {
-        let subset = entries.filter { ($0.paused ?? false) == paused }
-        if paused && subset.isEmpty { continue }
-        var total: UInt64? = 0
-        var counts: [Date?: UInt64] = [:]
-        for reset in subset {
-          let expiry = AIUsageDate.parse(reset.expires_at)
-          if let expiry, expiry <= now { continue }
-          if let sum = total, let count = reset.remaining {
-            let (value, overflow) = sum.addingReportingOverflow(count)
-            total = overflow ? nil : value
-          } else {
-            total = nil
-          }
-          if let count = reset.remaining, count > 0 {
-            let (value, overflow) = counts[expiry, default: 0].addingReportingOverflow(count)
-            counts[expiry] = overflow ? .max : value
+    for paused in [false, true] {
+      var total: UInt64? = 0
+      var counts: [Date?: UInt64] = [:]
+      for reset in resets
+      where AIUsageResetKind(kind: reset.kind).restoresWeeklyWindow
+        && (reset.paused ?? false) == paused
+      {
+        let expiry = AIUsageDate.parse(reset.expires_at)
+        if let expiry, expiry <= now { continue }
+        // 1 件でも回数が不明なら、既知の分だけを合計にせず合計も不明にする。
+        if let sum = total, let count = reset.remaining {
+          let (value, overflow) = sum.addingReportingOverflow(count)
+          total = overflow ? nil : value
+        } else {
+          total = nil
+        }
+        if let count = reset.remaining, count > 0 {
+          let (value, overflow) = counts[expiry, default: 0].addingReportingOverflow(count)
+          counts[expiry] = overflow ? .max : value
+        }
+      }
+      if total == 0 { continue }
+      let deadlines = counts.map { AIUsageResetGroup.Deadline(expiry: $0.key, count: $0.value) }
+        .sorted { lhs, rhs in
+          switch (lhs.expiry, rhs.expiry) {
+          case (nil, nil): false
+          case (nil, _): true
+          case (_, nil): false
+          case (let left?, let right?): left < right
           }
         }
-        if paused && total == 0 { continue }
-        let deadlines = counts.map { AIUsageResetGroup.Deadline(expiry: $0.key, count: $0.value) }
-          .sorted { lhs, rhs in
-            switch (lhs.expiry, rhs.expiry) {
-            case (nil, nil): false
-            case (nil, _): true
-            case (_, nil): false
-            case (let left?, let right?): left < right
-            }
-          }
-        groups.append(
-          AIUsageResetGroup(kind: kind, paused: paused, total: total, deadlines: deadlines))
-      }
+      groups.append(AIUsageResetGroup(paused: paused, total: total, deadlines: deadlines))
     }
     return groups
   }

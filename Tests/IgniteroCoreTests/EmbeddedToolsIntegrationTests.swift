@@ -25,7 +25,7 @@ struct EmbeddedToolsIntegrationTests {
       .appendingPathComponent("Fixtures/EmbeddedTools.json")
     let snapshot: AIUsageSnapshot = try EmbeddedToolsService.decodeResult(
       Data(contentsOf: fixture))
-    #expect(snapshot.report.accounts.count == 2)
+    #expect(snapshot.report.accounts.count == 3)
 
     guard case .failure(let message)? = decodeError(#"{"schema_version":1,"error":"offline"}"#)
     else {

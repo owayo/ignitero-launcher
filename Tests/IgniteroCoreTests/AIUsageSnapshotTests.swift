@@ -20,20 +20,48 @@ struct AIUsageSnapshotTests {
   /// その色は AIUsageStyleTests のコントラスト比の検査で確かめる。
   @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
   func writeSnapshot(appearance: NSAppearance.Name) async throws {
-    let environment = ProcessInfo.processInfo.environment
-    let output = URL(
-      fileURLWithPath: try #require(environment["IGNITERO_AI_USAGE_SNAPSHOT_DIR"]),
-      isDirectory: true)
-    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     let model = EmbeddedToolsModel()
     model.usage = try JSONDecoder().decode(AIUsageSnapshot.self, from: Self.fixture(now: Date()))
-    let store = ProviderLogoStore(
-      directory: environment["IGNITERO_PROVIDER_LOGO_DIR"].map {
+    let panel = EmbeddedToolsPanel(model: model, logoStore: Self.logoStore)
+    try await Self.write(
+      panel, size: NSSize(width: 760, height: 620), appearance: appearance, name: "ai-usage")
+  }
+
+  /// 各行の詳細ボタンで開く内容。リセット日時の色と曜日、付与分ごとの期限、拒否の記録を確かめる。
+  @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+  func writeDetailsSnapshots(appearance: NSAppearance.Name) async throws {
+    let now = Date()
+    let snapshot = try JSONDecoder().decode(AIUsageSnapshot.self, from: Self.fixture(now: now))
+    for (index, name) in [(0, "claude"), (1, "codex"), (5, "grok-free")] {
+      let panel = NSPanel(
+        contentRect: .zero, styleMask: [.borderless], backing: .buffered, defer: true)
+      panel.contentView = SafeHostingView.makeContainer(
+        rootView: UsageAccountDetails(account: snapshot.report.accounts[index], now: now)
+          .environment(\.providerLogoStore, Self.logoStore))
+      try await Self.write(
+        panel, size: NSSize(width: 380, height: 250), appearance: appearance,
+        name: "ai-usage-details-\(name)")
+    }
+  }
+
+  private static var logoStore: ProviderLogoStore {
+    ProviderLogoStore(
+      directory: ProcessInfo.processInfo.environment["IGNITERO_PROVIDER_LOGO_DIR"].map {
         URL(fileURLWithPath: $0, isDirectory: true)
       })
-    let panel = EmbeddedToolsPanel(model: model, logoStore: store)
+  }
+
+  /// ウィンドウを画面外に出して描き、外観の背景色の上に重ねた PNG を書き出す。
+  private static func write(
+    _ panel: NSPanel, size: NSSize, appearance: NSAppearance.Name, name: String
+  ) async throws {
+    let output = URL(
+      fileURLWithPath: try #require(
+        ProcessInfo.processInfo.environment["IGNITERO_AI_USAGE_SNAPSHOT_DIR"]),
+      isDirectory: true)
+    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
     panel.appearance = NSAppearance(named: appearance)
-    panel.setContentSize(NSSize(width: 760, height: 560))
+    panel.setContentSize(size)
     panel.setFrameOrigin(NSPoint(x: -20000, y: -20000))
     panel.orderFrontRegardless()
     defer { panel.close() }
@@ -63,11 +91,11 @@ struct AIUsageSnapshotTests {
     let tiff = try #require(image.tiffRepresentation)
     let png = try #require(
       NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
-    let name = appearance.rawValue.replacingOccurrences(of: "NSAppearanceName", with: "")
-    try png.write(to: output.appendingPathComponent("ai-usage-\(name).png"))
+    let suffix = appearance.rawValue.replacingOccurrences(of: "NSAppearanceName", with: "")
+    try png.write(to: output.appendingPathComponent("\(name)-\(suffix).png"))
   }
 
-  /// 全プロバイダと、色の段階・不明・失敗・手動リセットの期限を 1 画面に並べる。
+  /// 全プロバイダと、色の段階・不明・失敗・手動リセットの期限・Grok の拒否の記録を 1 画面に並べる。
   private static func fixture(now: Date) throws -> Data {
     func at(_ seconds: TimeInterval) -> String {
       now.addingTimeInterval(seconds).formatted(.iso8601)
@@ -76,12 +104,14 @@ struct AIUsageSnapshotTests {
     let day: TimeInterval = 86_400
     let accounts: [[String: Any]] = [
       [
+        // 完全リセットと週間枠だけのリセットは 1 つの回数にまとめ、Fable のリセットは数えない。
         "profile": "Home", "provider": "claude", "ok": true, "label": "Home",
         "five_hour": ["kind": "five_hour", "used_percent": 45, "resets_at": at(2.5 * hour)],
         "weekly": ["kind": "weekly", "used_percent": 82, "resets_at": at(4 * day - 60)],
         "manual_resets": [
-          ["kind": "full", "remaining": 2, "expires_at": at(5 * day), "paused": false],
-          ["kind": "five_hour", "remaining": 0, "expires_at": NSNull(), "paused": false],
+          ["kind": "full", "remaining": 1, "expires_at": at(5 * day), "paused": false],
+          ["kind": "weekly", "remaining": 1, "expires_at": at(20 * day), "paused": false],
+          ["kind": "fable", "remaining": 3, "expires_at": at(90 * day), "paused": false],
         ],
       ],
       [
@@ -89,7 +119,8 @@ struct AIUsageSnapshotTests {
         "five_hour": ["kind": "five_hour", "used_percent": 15, "resets_at": at(4 * hour)],
         "weekly": ["kind": "weekly", "used_percent": 61, "resets_at": at(20 * hour)],
         "manual_resets": [
-          ["kind": "full", "remaining": 1, "expires_at": at(20 * day), "paused": false]
+          ["kind": "full", "remaining": 1, "expires_at": at(20 * day), "paused": false],
+          ["kind": "weekly", "remaining": 1, "expires_at": at(30 * day), "paused": true],
         ],
       ],
       [
@@ -101,8 +132,17 @@ struct AIUsageSnapshotTests {
         "weekly": ["kind": "monthly", "used_percent": 30, "resets_at": at(10 * day)],
       ],
       [
-        "profile": "Home", "provider": "grok", "ok": true,
+        // 使用率が不明な枠 (有料プランなど)。バーを描かずに「使用率不明」と書く。
+        "profile": "Work", "provider": "grok", "ok": true, "plan": "SuperGrok",
         "weekly": ["kind": "weekly", "used_percent": NSNull(), "resets_at": at(-30)],
+      ],
+      [
+        // 使用率を返さない Free。枠は無く、24 時間枠の拒否の記録だけを持つ。
+        "profile": "Home", "provider": "grok", "ok": true, "plan": "Free",
+        "limit_observation": [
+          "model": "grok-test", "observed_at": at(-5 * 60), "used_tokens": 615_636,
+          "limit_tokens": 600_000,
+        ],
       ],
       [
         "profile": "Old", "provider": "claude", "ok": false, "error": "Session expired",

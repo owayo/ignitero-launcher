@@ -317,6 +317,68 @@ struct WindowManagerShowHideTests {
   }
 }
 
+// MARK: - 自アプリ内のクリックで閉じる
+
+@Suite("WindowManager Local Click Dismiss", .serialized)
+@MainActor
+struct WindowManagerLocalClickDismissTests {
+
+  private func makeOffscreenWindow() -> NSWindow {
+    let window = NSWindow(
+      contentRect: NSRect(x: -20_000, y: -20_000, width: 200, height: 100),
+      styleMask: [.titled],
+      backing: .buffered,
+      defer: true
+    )
+    // 既定の true のまま close() すると ARC と二重に解放して SIGSEGV になる
+    window.isReleasedWhenClosed = false
+    return window
+  }
+
+  @Test("設定画面など自分の別のウィンドウを押したらランチャーを閉じる")
+  func clickInAnotherOwnWindowDismissesLauncher() {
+    let manager = WindowManager()
+    let panel = LauncherPanel()
+    manager.launcherPanel = panel
+    let settingsWindow = makeOffscreenWindow()
+    manager.showLauncher()
+    defer {
+      manager.hideLauncher()
+      panel.close()
+    }
+
+    #expect(manager.shouldDismiss(forLocalClickIn: settingsWindow))
+    #expect(!manager.shouldDismiss(forLocalClickIn: panel))
+    #expect(!manager.shouldDismiss(forLocalClickIn: nil))
+  }
+
+  @Test("ランチャーの子ウィンドウを押しても閉じない")
+  func clickInLauncherChildWindowKeepsLauncher() {
+    let manager = WindowManager()
+    let panel = LauncherPanel()
+    manager.launcherPanel = panel
+    let child = makeOffscreenWindow()
+    manager.showLauncher()
+    panel.addChildWindow(child, ordered: .above)
+    defer {
+      panel.removeChildWindow(child)
+      child.close()
+      manager.hideLauncher()
+      panel.close()
+    }
+
+    #expect(!manager.shouldDismiss(forLocalClickIn: child))
+  }
+
+  @Test("ランチャーを出していなければ何もしない")
+  func clickWhileHiddenDoesNothing() {
+    let manager = WindowManager()
+    manager.launcherPanel = LauncherPanel()
+
+    #expect(!manager.shouldDismiss(forLocalClickIn: makeOffscreenWindow()))
+  }
+}
+
 // MARK: - WindowManager Picker テスト
 
 @Suite("WindowManager Picker Control")

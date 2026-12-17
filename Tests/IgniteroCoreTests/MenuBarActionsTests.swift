@@ -20,12 +20,12 @@ struct MenuBarActionsInitialStateTests {
   }
 
   @MainActor
-  @Test func initialIsSettingsOpenIsFalse() {
+  @Test func initialOnOpenSettingsIsNil() {
     let actions = MenuBarActions(
       windowManager: WindowManager(),
       settingsManager: SettingsManager(configDirectory: makeTempConfigDir())
     )
-    #expect(actions.isSettingsOpen == false)
+    #expect(actions.onOpenSettings == nil)
   }
 
   @MainActor
@@ -153,39 +153,46 @@ struct MenuBarActionsRebuildCacheTests {
 struct MenuBarActionsOpenSettingsTests {
 
   @MainActor
-  @Test func openSettingsSetsIsSettingsOpenTrue() {
+  @Test func openSettingsCallsInjectedHandler() {
     let actions = MenuBarActions(
       windowManager: WindowManager(),
       settingsManager: SettingsManager(configDirectory: makeTempConfigDir())
     )
+    let counter = CallCounter()
+    actions.onOpenSettings = { counter.increment() }
 
     actions.openSettings()
-    #expect(actions.isSettingsOpen == true)
+    actions.openSettings()
+
+    // 開くたびに入口を通す（2 回目は開いている設定を手前に出すため）
+    #expect(counter.value == 2)
   }
 
   @MainActor
-  @Test func openSettingsIdempotent() {
+  @Test func openSettingsWithoutHandlerDoesNothing() {
     let actions = MenuBarActions(
       windowManager: WindowManager(),
       settingsManager: SettingsManager(configDirectory: makeTempConfigDir())
     )
 
     actions.openSettings()
-    actions.openSettings()
-    #expect(actions.isSettingsOpen == true)
+
+    #expect(actions.onOpenSettings == nil)
   }
 
   @MainActor
-  @Test func closeSettingsSetsIsSettingsOpenFalse() {
+  @Test func settingsMenuItemCallsInjectedHandler() throws {
     let actions = MenuBarActions(
       windowManager: WindowManager(),
       settingsManager: SettingsManager(configDirectory: makeTempConfigDir())
     )
+    let counter = CallCounter()
+    actions.onOpenSettings = { counter.increment() }
 
-    actions.openSettings()
-    #expect(actions.isSettingsOpen == true)
-    actions.closeSettings()
-    #expect(actions.isSettingsOpen == false)
+    let item = try #require(actions.menuItems.first { $0.id == "settings" })
+    item.action()
+
+    #expect(counter.value == 1)
   }
 }
 
@@ -255,7 +262,7 @@ struct MenuBarActionsMenuItemsTests {
     #expect(items.count == 6)
     #expect(items[0].title == "ウィンドウを表示")
     #expect(items[1].title == "キャッシュを再構築")
-    #expect(items[2].title == "設定")
+    #expect(items[2].title == "設定…")
     #expect(items[3].title == "AI利用枠…")
     #expect(items[4].title == "画面の文字を読み取り…")
     #expect(items[5].title == "終了")

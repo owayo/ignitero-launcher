@@ -35,8 +35,10 @@ public final class EmbeddedToolsPanel: NSPanel, NSWindowDelegate {
     } else {
       center()
     }
-    NSApp.activate()
+    // 窓を前に出してからアクティブにする。逆の順や NSApp.activate() では、ランチャーを閉じた後で
+    // 見えている窓が無いため要求が通らず、非アクティブの間は NSPanel が隠れて画面に出なかった
     makeKeyAndOrderFront(nil)
+    SystemApplicationActivator.bringToFront()
   }
 }
 
@@ -106,11 +108,13 @@ private struct EmbeddedToolsView: View {
             }
         }
       }
-      HStack(spacing: 12) {
+      // 手動リセットの列は週間枠を回復するものだけを数える (ai-usage の table の "Weekly resets")。
+      // 列の幅に収めるため 2 行にし、ほかの見出しは最後の行にそろえる。
+      HStack(alignment: .lastTextBaseline, spacing: 12) {
         Text("アカウント").frame(width: 154, alignment: .leading)
         Text("短期枠").frame(maxWidth: .infinity, alignment: .leading)
         Text("長期枠").frame(maxWidth: .infinity, alignment: .leading)
-        Text("手動リセット").frame(width: 90, alignment: .leading)
+        Text("週間枠の\n手動リセット").frame(width: 90, alignment: .leading)
         Color.clear.frame(width: 24, height: 1)
       }.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 8)
       ScrollView {
@@ -150,8 +154,10 @@ private struct UsageAccountView: View {
       UsageAccountHeading(account: account)
         .frame(width: 154, alignment: .leading)
       if account.ok {
+        // Grok の 24 時間枠の拒否の記録は、ai-usage の table と同じく短期枠の列に出す。
         UsageWindowView(
-          window: account.five_hour, isShortSlot: true, provider: account.provider, now: now)
+          window: account.five_hour, isShortSlot: true, provider: account.provider, now: now,
+          refusal: account.limit_observation)
         UsageWindowView(
           window: account.weekly, isShortSlot: false, provider: account.provider, now: now)
       } else {
@@ -224,30 +230,41 @@ private struct UsageWindowView: View {
   let isShortSlot: Bool
   let provider: String
   let now: Date
+  /// Grok の 24 時間枠で拒否された記録。24 時間を過ぎた記録は出さない。
+  var refusal: AIUsageLimitObservation? = nil
   @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
 
   private var fallbackTitle: String { isShortSlot ? "短期枠" : "長期枠" }
 
   var body: some View {
+    let refusal = refusal.flatMap { AIUsageRefusal($0, now: now) }
     VStack(alignment: .leading, spacing: 3) {
       if let window {
-        let percent = window.used_percent.flatMap { $0.isFinite ? $0 : nil }
+        let percent = AIUsagePercent.measured(window.used_percent)
         let level = percent.map(AIUsageLevel.usage)
         HStack(spacing: 4) {
           Text(window.title(fallback: fallbackTitle)).foregroundStyle(.secondary)
           Spacer(minLength: 0)
           // 80% 以上は ai-usage と同じく太字にし、色以外でも目立たせる。
-          Text(
-            percent.map { "\($0.formatted(.number.precision(.fractionLength(0...1))))%" } ?? "不明"
-          )
-          .fontWeight(level?.isEmphasized == true ? .bold : .medium).monospacedDigit()
-          .foregroundStyle(style(level))
+          Text(AIUsagePercent.text(percent))
+            .fontWeight(level?.isEmphasized == true ? .bold : .medium).monospacedDigit()
+            .foregroundStyle(style(level))
         }.font(.caption)
-        UsageBar(
-          fraction: percent.map { min(1, max(0, $0 / 100)) },
-          fill: level.map { AIUsageColors.level($0, scheme: scheme, contrast: contrast) })
+        if let percent, let level {
+          UsageBar(
+            fraction: min(1, max(0, percent / 100)),
+            fill: AIUsageColors.level(level, scheme: scheme, contrast: contrast))
+        } else {
+          // 使用率が不明な枠は、0% に見える空のバーを描かない。行の高さだけを保つ。
+          Color.clear.frame(height: 4)
+        }
         countdown(window)
+        if let refusal {
+          UsageRefusalView(refusal: refusal, now: now, isAppended: true)
+        }
+      } else if let refusal {
+        UsageRefusalView(refusal: refusal, now: now, isAppended: false)
       } else {
         Text("—").font(.caption).foregroundStyle(.secondary)
           .accessibilityLabel("\(fallbackTitle)の情報なし")
@@ -258,14 +275,13 @@ private struct UsageWindowView: View {
 
   @ViewBuilder
   private func countdown(_ window: AIUsageWindow) -> some View {
-    if let date = AIUsageDate.parse(window.resets_at) {
-      let seconds = AIUsageCountdown.remainingSeconds(until: date, now: now)
-      let period = AIUsagePeriod.resolve(
-        kind: window.kind, isShortSlot: isShortSlot, provider: provider)
-      Text(AIUsageCountdown.text(remainingSeconds: seconds))
+    if let reset = AIUsageWindowReset(
+      window: window, isShortSlot: isShortSlot, provider: provider, now: now)
+    {
+      Text(reset.countdownText)
         .font(.system(size: 11)).monospacedDigit()
-        .foregroundStyle(style(AIUsageCountdown.level(remainingSeconds: seconds, period: period)))
-        .help("リセット: \(date.formatted(date: .abbreviated, time: .shortened))")
+        .foregroundStyle(style(reset.level))
+        .help("リセット: \(reset.dateText(now: now))")
     } else {
       Text("リセット時刻不明").font(.system(size: 11)).foregroundStyle(.secondary)
     }
@@ -277,16 +293,16 @@ private struct UsageWindowView: View {
   }
 }
 
-/// 使用率のバー。点灯部は段階色、未点灯部は控えめな塗り。使用率が不明なら点灯部を描かず、
-/// 0% と区別できるよう文字は「不明」にする。100% を超えた分はバーでは満杯で止める。
+/// 使用率のバー。点灯部は段階色、未点灯部は控えめな塗り。100% を超えた分はバーでは満杯で止める。
+/// 使用率が不明な枠には描かない (消灯したバーは実測の 0% と見分けられない)。
 private struct UsageBar: View {
-  let fraction: Double?
-  let fill: Color?
+  let fraction: Double
+  let fill: Color
   var body: some View {
     GeometryReader { proxy in
       ZStack(alignment: .leading) {
         Rectangle().fill(.quaternary)
-        if let fraction, fraction > 0, let fill {
+        if fraction > 0 {
           Rectangle().fill(fill).frame(width: proxy.size.width * fraction)
         }
       }
@@ -297,7 +313,46 @@ private struct UsageBar: View {
   }
 }
 
-/// 手動リセットの列。種類ごとの残回数と、最も近い有効期限 (残り 7 日未満は赤)。
+/// Grok のモデル別 24 時間枠で拒否された記録。拒否は過去の出来事なので、使用率は不明と書き、
+/// 拒否からの経過を Caution の黄で示す (ai-usage の TUI と table と同じ)。バーは描かない。
+private struct UsageRefusalView: View {
+  let refusal: AIUsageRefusal
+  let now: Date
+  /// 短期枠のセルの下に足すときは 1 行にまとめる。
+  let isAppended: Bool
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  var body: some View {
+    let title = Text("24時間 · \(refusal.model)").foregroundStyle(.secondary)
+    let refused = Text(refusal.ageText)
+      .foregroundStyle(
+        AIUsageColors.level(AIUsageRefusal.level, scheme: scheme, contrast: contrast))
+    Group {
+      if isAppended {
+        HStack(spacing: 4) {
+          title.lineLimit(1).truncationMode(.middle)
+          refused.lineLimit(1).layoutPriority(1)
+        }.font(.system(size: 11))
+      } else {
+        VStack(alignment: .leading, spacing: 3) {
+          HStack(spacing: 4) {
+            title.lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 0)
+            Text(AIUsagePercent.unknownText).fontWeight(.medium).foregroundStyle(.secondary)
+              .layoutPriority(1)
+          }.font(.caption)
+          Color.clear.frame(height: 4)
+          refused.font(.system(size: 11)).lineLimit(1)
+        }
+      }
+    }
+    .help("\(AIUsageDate.dateTimeText(refusal.observedAt, now: now)) に拒否 · \(refusal.tokensText)")
+  }
+}
+
+/// 手動リセットの列。週間枠を回復する手動リセットの残回数 (利用できる分、一時停止中の分) と、
+/// 最も近い有効期限 (残り 7 日未満は赤)。ai-usage の statusline と同じ規則。
 private struct UsageResetSummary: View {
   let resets: [AIUsageReset]
   let now: Date
@@ -314,11 +369,14 @@ private struct UsageResetSummary: View {
       if let nearest = AIUsageManualResets.nearestDeadline(in: groups) {
         if let expiry = nearest.expiry {
           // ai-usage と同じく、色を変えるのは期限の日付だけ。
-          let date = Text(AIUsageManualResets.shortDateText(expiry, now: now))
-            .foregroundStyle(
-              deadlineStyle(urgent: AIUsageManualResets.isDeadlineUrgent(expiry, now: now)))
+          // 和暦などの利用者の暦でも西暦で書くため、ai-usage と同じグレゴリオ暦を渡す
+          let date = Text(
+            AIUsageManualResets.shortDateText(expiry, now: now, calendar: AIUsageDate.calendar)
+          )
+          .foregroundStyle(
+            deadlineStyle(urgent: AIUsageManualResets.isDeadlineUrgent(expiry, now: now)))
           Text("期限 \(date)").foregroundStyle(.secondary)
-            .help("手動リセットの期限: \(expiry.formatted(date: .abbreviated, time: .shortened))")
+            .help("手動リセットの期限: \(AIUsageDate.dateTimeText(expiry, now: now))")
         } else {
           Text("期限 不明").foregroundStyle(.secondary)
         }
@@ -333,7 +391,8 @@ private struct UsageResetSummary: View {
   }
 }
 
-private struct UsageAccountDetails: View {
+/// 各行の詳細ボタンで開く内容。画面の確認用のテスト (AIUsageSnapshotTests) からも描くため internal。
+struct UsageAccountDetails: View {
   let account: AIUsageAccount
   let now: Date
   @Environment(\.colorScheme) private var scheme
@@ -352,17 +411,28 @@ private struct UsageAccountDetails: View {
         if account.ok {
           ForEach(Array([account.five_hour, account.weekly].enumerated()), id: \.offset) {
             index, window in
-            if let window, let date = AIUsageDate.parse(window.resets_at) {
+            if let window,
+              let reset = AIUsageWindowReset(
+                window: window, isShortSlot: index == 0, provider: account.provider, now: now)
+            {
               let title = window.title(fallback: index == 0 ? "短期枠" : "長期枠")
-              Text("\(title) リセット: \(date.formatted(date: .abbreviated, time: .shortened))")
+              // ai-usage の TUI と同じく、リセット日時は一覧の残り時間と同じ色にする。
+              let date = Text(reset.dateText(now: now)).foregroundStyle(levelStyle(reset.level))
+              Text("\(title) リセット: \(date)")
             }
+          }
+          if let refusal = account.limit_observation.flatMap({ AIUsageRefusal($0, now: now) }) {
+            refusalRows(refusal)
           }
           let groups = AIUsageManualResets.summarize(account.manual_resets ?? [], now: now)
           ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
             VStack(alignment: .leading, spacing: 2) {
-              Text("手動リセット \(group.countText)")
-              ForEach(Array(group.deadlines.enumerated()), id: \.offset) { _, deadline in
-                deadlineRow(deadline)
+              Text("週間枠の手動リセット \(group.countText)")
+              // 合計が不明なら、ai-usage の TUI と同じく付与分ごとの期限を出さない。
+              if group.showsDeadlines {
+                ForEach(Array(group.deadlines.enumerated()), id: \.offset) { _, deadline in
+                  deadlineRow(deadline)
+                }
               }
             }
           }
@@ -374,12 +444,30 @@ private struct UsageAccountDetails: View {
     }.frame(width: 380, height: 250)
   }
 
-  /// 付与分ごとの期限。ai-usage の TUI と同じく、期限の日時だけを残り 7 日未満で赤にする。
+  /// Grok の 24 時間枠で拒否された記録。ai-usage の TUI と同じく、使用率は不明と書き、
+  /// 拒否の経過と日時を黄、サーバーが返したトークン数を控えめな色にする。
+  private func refusalRows(_ refusal: AIUsageRefusal) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      Text("24時間 (ローリング) · \(refusal.model): \(AIUsagePercent.unknownText)")
+      VStack(alignment: .leading, spacing: 2) {
+        Text("\(refusal.ageText) (\(AIUsageDate.dateTimeText(refusal.observedAt, now: now)))")
+          .foregroundStyle(levelStyle(AIUsageRefusal.level))
+        Text(refusal.tokensText).foregroundStyle(.secondary)
+      }.padding(.leading, 12).font(.callout).monospacedDigit()
+    }
+  }
+
+  private func levelStyle(_ level: AIUsageLevel?) -> AnyShapeStyle {
+    level.map { AnyShapeStyle(AIUsageColors.level($0, scheme: scheme, contrast: contrast)) }
+      ?? AnyShapeStyle(.secondary)
+  }
+
+  /// 付与分ごとの期限。ai-usage の TUI と同じく曜日付きで書き、期限の日時だけを残り 7 日未満で赤にする。
   private func deadlineRow(_ deadline: AIUsageResetGroup.Deadline) -> some View {
     HStack(spacing: 4) {
       Text("\(deadline.count)回").foregroundStyle(.secondary)
       if let expiry = deadline.expiry {
-        Text("\(expiry.formatted(date: .abbreviated, time: .shortened))まで")
+        Text("\(AIUsageDate.dateTimeText(expiry, now: now))まで")
           .foregroundStyle(
             AIUsageManualResets.isDeadlineUrgent(expiry, now: now)
               ? AnyShapeStyle(AIUsageColors.level(.critical, scheme: scheme, contrast: contrast))

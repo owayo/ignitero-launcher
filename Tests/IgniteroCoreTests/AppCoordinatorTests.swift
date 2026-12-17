@@ -237,6 +237,29 @@ private func makeTempSelectionHistory() -> SelectionHistory {
   return SelectionHistory(filePath: path)
 }
 
+/// 設定ウィンドウを実際には出さず、呼ばれた回数だけ数えるスパイ。
+/// 本物の `SettingsWindowController` はテストのプロセスの活性化ポリシーを変えてしまう。
+@MainActor
+final class SpySettingsPresenter: SettingsPresenting {
+  private(set) var presentCount = 0
+  private(set) var closeCount = 0
+  /// present() が呼ばれた時点でランチャーが表示中だったか
+  private(set) var launcherVisibleAtPresent: [Bool] = []
+  var isLauncherVisible: (() -> Bool)?
+  var isOpen = false
+
+  func present() {
+    presentCount += 1
+    launcherVisibleAtPresent.append(isLauncherVisible?() ?? false)
+    isOpen = true
+  }
+
+  func close() {
+    closeCount += 1
+    isOpen = false
+  }
+}
+
 @MainActor
 private func makeCoordinator(
   settingsManager: SettingsManager? = nil,
@@ -246,7 +269,8 @@ private func makeCoordinator(
   appScanner: (any AppScannerProtocol)? = nil,
   directoryScanner: (any DirectoryScannerProtocol)? = nil,
   selectionHistory: SelectionHistory? = nil,
-  urlSession: (any URLSessionProtocol)? = nil
+  urlSession: (any URLSessionProtocol)? = nil,
+  settingsPresenter: (any SettingsPresenting)? = nil
 ) -> AppCoordinator {
   AppCoordinator(
     settingsManager: settingsManager ?? makeTempSettingsManager(),
@@ -257,7 +281,28 @@ private func makeCoordinator(
     directoryScanner: directoryScanner ?? MockDirScanner(),
     selectionHistory: selectionHistory ?? makeTempSelectionHistory(),
     urlSession: urlSession ?? MockURLSession(),
+    settingsPresenter: settingsPresenter ?? SpySettingsPresenter(),
     shortcutDebounceInterval: .zero
+  )
+}
+
+/// ランチャーのキー監視へ渡すキーイベントを作る。
+@MainActor
+private func makeKeyEvent(
+  characters: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = [],
+  isARepeat: Bool = false
+) -> NSEvent? {
+  NSEvent.keyEvent(
+    with: .keyDown,
+    location: .zero,
+    modifierFlags: modifiers,
+    timestamp: 0,
+    windowNumber: 0,
+    context: nil,
+    characters: characters,
+    charactersIgnoringModifiers: characters,
+    isARepeat: isARepeat,
+    keyCode: keyCode
   )
 }
 
@@ -897,28 +942,106 @@ struct AppCoordinatorMenuBarIntegrationTests {
     #expect(coordinator.windowManager.isLauncherVisible == true)
   }
 
-  @Test("Menu bar openSettings sets isSettingsOpen")
+  @Test("メニューバーの「設定…」は設定ウィンドウを開く")
   @MainActor
-  func menuBarOpenSettings() {
-    let coordinator = makeCoordinator()
-
-    #expect(coordinator.menuBarActions.isSettingsOpen == false)
+  func menuBarOpenSettingsPresentsSettings() {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
 
     coordinator.menuBarActions.openSettings()
 
-    #expect(coordinator.menuBarActions.isSettingsOpen == true)
+    #expect(spy.presentCount == 1)
   }
 
-  @Test("Menu bar closeSettings resets isSettingsOpen")
+  @Test("設定を開く前にランチャーを閉じる（ランチャーが設定ウィンドウの上に残らない）")
   @MainActor
-  func menuBarCloseSettings() {
-    let coordinator = makeCoordinator()
+  func openSettingsDismissesLauncherFirst() {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
+    spy.isLauncherVisible = { [weak coordinator] in
+      coordinator?.windowManager.isLauncherVisible ?? false
+    }
+    coordinator.launcherViewModel.searchQuery = "saf"
+    coordinator.windowManager.showLauncher()
+    #expect(coordinator.windowManager.isLauncherVisible)
 
-    coordinator.menuBarActions.openSettings()
-    #expect(coordinator.menuBarActions.isSettingsOpen == true)
+    coordinator.openSettings()
 
-    coordinator.menuBarActions.closeSettings()
-    #expect(coordinator.menuBarActions.isSettingsOpen == false)
+    #expect(spy.presentCount == 1)
+    #expect(spy.launcherVisibleAtPresent == [false])
+    #expect(coordinator.windowManager.isLauncherVisible == false)
+    #expect(coordinator.launcherViewModel.searchQuery == "")
+  }
+
+  @Test("設定を開くとピッカー表示中の状態も解除する")
+  @MainActor
+  func openSettingsClearsPickerState() {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
+    coordinator.windowManager.showPicker()
+
+    coordinator.openSettings()
+
+    #expect(coordinator.windowManager.isPickerVisible == false)
+    #expect(spy.presentCount == 1)
+  }
+
+  @Test("ランチャーで ⌘, を押すと設定を開く")
+  @MainActor
+  func commandCommaInLauncherOpensSettings() throws {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
+    coordinator.windowManager.showLauncher()
+    let event = try #require(makeKeyEvent(characters: ",", keyCode: 43, modifiers: .command))
+
+    let consumed = coordinator.windowManager.onKeyEvent?(event)
+
+    #expect(consumed == true)
+    #expect(spy.presentCount == 1)
+    #expect(coordinator.windowManager.isLauncherVisible == false)
+  }
+
+  @Test("⌘, の押しっぱなしでは開き直さない")
+  @MainActor
+  func repeatedCommandCommaIsConsumedWithoutReopening() throws {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
+    let event = try #require(
+      makeKeyEvent(characters: ",", keyCode: 43, modifiers: .command, isARepeat: true))
+
+    let consumed = coordinator.windowManager.onKeyEvent?(event)
+
+    #expect(consumed == true)
+    #expect(spy.presentCount == 0)
+  }
+
+  @Test("修飾キーなしのカンマや別の修飾キーとの組み合わせは検索欄へ渡す")
+  @MainActor
+  func commaWithoutCommandIsNotSettingsShortcut() throws {
+    let spy = SpySettingsPresenter()
+    let coordinator = makeCoordinator(settingsPresenter: spy)
+    let plain = try #require(makeKeyEvent(characters: ",", keyCode: 43))
+    let shifted = try #require(
+      makeKeyEvent(characters: ",", keyCode: 43, modifiers: [.command, .shift]))
+    let optioned = try #require(
+      makeKeyEvent(characters: ",", keyCode: 43, modifiers: [.command, .option]))
+
+    #expect(coordinator.windowManager.onKeyEvent?(plain) == false)
+    #expect(coordinator.windowManager.onKeyEvent?(shifted) == false)
+    #expect(coordinator.windowManager.onKeyEvent?(optioned) == false)
+    #expect(spy.presentCount == 0)
+  }
+
+  @Test("⌘, はキーの位置ではなく入力文字で判定する")
+  @MainActor
+  func settingsShortcutUsesCharactersNotKeyCode() throws {
+    // Dvorak ではキーコード 43 の位置に w がある。⌘W をランチャーの設定ショートカットにしない
+    let dvorakW = try #require(makeKeyEvent(characters: "w", keyCode: 43, modifiers: .command))
+    // 別の位置のキーでもカンマが入るなら設定を開く
+    let comma = try #require(makeKeyEvent(characters: ",", keyCode: 13, modifiers: .command))
+
+    #expect(AppCoordinator.isOpenSettingsShortcut(dvorakW) == false)
+    #expect(AppCoordinator.isOpenSettingsShortcut(comma) == true)
   }
 
   @Test("Menu bar rebuildCache completes without error")

@@ -80,6 +80,9 @@ public final class WindowManager {
   /// クリック外イベント監視トークン
   private var clickMonitor: Any?
 
+  /// 自アプリの別のウィンドウ（設定画面など）のクリック監視トークン
+  private var localClickMonitor: Any?
+
   /// アプリ切り替え通知監視トークン
   private var appSwitchObserver: (any NSObjectProtocol)?
 
@@ -180,6 +183,18 @@ public final class WindowManager {
       }
     }
 
+    // グローバル監視には自アプリのクリックが届かない。設定画面を開いたままランチャーを出し、
+    // 設定画面をクリックしたときも閉じる（閉じないと .statusBar レベルのランチャーが上に残る）。
+    localClickMonitor = NSEvent.addLocalMonitorForEvents(
+      matching: [.leftMouseDown, .rightMouseDown]
+    ) { [weak self] event in
+      guard let self else { return event }
+      if self.shouldDismiss(forLocalClickIn: event.window) {
+        self.autoDismiss()
+      }
+      return event
+    }
+
     // Cmd+Tab 等で他アプリがアクティブになったことを検知
     // OperationQueue.main は MainActor のエグゼキュータと一致する保証がないため、
     // Task で MainActor に確実にディスパッチする（clickMonitor と同じパターン）。
@@ -197,6 +212,15 @@ public final class WindowManager {
         self?.autoDismiss()
       }
     }
+  }
+
+  /// 自アプリ内のクリックでランチャーを閉じるか。
+  ///
+  /// ランチャー（とその子ウィンドウ）以外の自分のウィンドウ（設定画面・メニューバーの項目など）を
+  /// 押したときだけ閉じる。
+  func shouldDismiss(forLocalClickIn window: NSWindow?) -> Bool {
+    guard isLauncherVisible, let window, let panel = launcherPanel else { return false }
+    return window !== panel && window.parent !== panel
   }
 
   /// モニター検知による自動非表示。
@@ -236,6 +260,10 @@ public final class WindowManager {
     if let monitor = clickMonitor {
       NSEvent.removeMonitor(monitor)
       clickMonitor = nil
+    }
+    if let monitor = localClickMonitor {
+      NSEvent.removeMonitor(monitor)
+      localClickMonitor = nil
     }
     if let observer = appSwitchObserver {
       NSWorkspace.shared.notificationCenter.removeObserver(observer)

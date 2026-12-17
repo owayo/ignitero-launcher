@@ -22,6 +22,7 @@ public struct AIUsageAccount: Decodable, Sendable {
   public let five_hour: AIUsageWindow?
   public let weekly: AIUsageWindow?
   public let manual_resets: [AIUsageReset]?
+  public let limit_observation: AIUsageLimitObservation?
   public let error: String?
 
   public var displayName: String {
@@ -54,6 +55,13 @@ public struct AIUsageReset: Decodable, Sendable {
   public let remaining: UInt64?
   public let expires_at: String?
   public let paused: Bool?
+}
+/// Grok のモデル別 24 時間枠で拒否された記録。拒否のときにサーバーが返した数で、現在の使用率ではない。
+public struct AIUsageLimitObservation: Decodable, Sendable {
+  public let model: String
+  public let observed_at: String
+  public let used_tokens: UInt64
+  public let limit_tokens: UInt64
 }
 
 public protocol EmbeddedToolsServing: Sendable {
