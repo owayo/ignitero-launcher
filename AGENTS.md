@@ -186,6 +186,12 @@ make log          # ログストリーム (Logger の subsystem com.ignitero.lau
 make clean        # ビルドキャッシュ削除
 ```
 
+Hayatty のフォルダ起動は、署名済みのランチャーを送信元にして確認する。
+`open -n -W -a /Applications/IgniteroLauncher.app --args --self-test-hayatty-folder "$PWD"`
+で検索結果の右矢印と同じ処理を呼び、開いたタブで `pwd -P` を確認する。
+起動中の Hayatty を更新すると、旧プロセスの実行ファイルを macOS が識別できず、許可画面の前に
+Apple Events が -1743 で失敗することがある。送り先と前面表示には同じ有効な PID を使う。
+
 ### ツールの版（mise）
 
 Python の版は `mise.toml` が正（`scripts/update_emoji_keywords.py` 用）。Makefile は `$(RUN) python3`（= `mise exec -- python3`）で呼ぶ。`mise install` は PATH に載せないため、素の `python3` だと `mise activate` していない環境（IDE・GUI から起動した make）で別の版が動く。mise が見つからないと Python を使うターゲットは `$(error ...)` で止まる（黙って PATH のツールへ落とさない）。PATH のツールを使うときは `SYSTEM_TOOLS=1` を明示する。mise.toml のツールを呼ばないターゲットは `NO_MISE_TARGETS` に足す（判定は make がファイルを読む時点で動くため、後ろで `+=` しても効かない）。

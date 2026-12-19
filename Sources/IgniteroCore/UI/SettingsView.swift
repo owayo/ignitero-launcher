@@ -896,13 +896,7 @@ struct EditorTerminalRow: View {
 extension TerminalType {
   /// ターミナルタイプの表示名。
   var displayName: String {
-    switch self {
-    case .terminal: "ターミナル"
-    case .iterm2: "iTerm2"
-    case .ghostty: "Ghostty"
-    case .warp: "Warp"
-    case .cmux: "cmux"
-    }
+    self == .terminal ? "ターミナル" : LaunchService.displayName(for: self)
   }
 }
 

@@ -48,6 +48,19 @@ final class IgniteroAppDelegate: NSObject, NSApplicationDelegate {
 enum IgniteroLauncherMain {
   @MainActor
   static func main() async {
+    if let index = CommandLine.arguments.firstIndex(of: "--self-test-hayatty-folder") {
+      guard let path = CommandLine.arguments.dropFirst(index + 1).first, !path.isEmpty else {
+        FileHandle.standardError.write(Data("Usage: --self-test-hayatty-folder <directory>\n".utf8))
+        exit(EXIT_FAILURE)
+      }
+      do {
+        try await LaunchService().openInTerminal(path, terminal: .hayatty)
+        exit(EXIT_SUCCESS)
+      } catch {
+        FileHandle.standardError.write(Data("Hayatty: \(error.localizedDescription)\n".utf8))
+        exit(EXIT_FAILURE)
+      }
+    }
     if let index = CommandLine.arguments.firstIndex(of: "--self-test-ocr") {
       guard CommandLine.arguments.indices.contains(index + 1),
         let source = CGImageSourceCreateWithURL(

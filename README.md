@@ -21,7 +21,7 @@
 
 **`Option` + `Space`で即座に呼び出せるメニューバー常駐ランチャー。** Antigravity・Cursor・VS Code・Windsurfをプロジェクトごとに切り替えられ、検索して`Enter`を押すだけで指定エディタが瞬時に立ち上がるから、複数エディタ併用派でも迷子にならない。
 
-`→`キーひとつでターミナルを開き、macOSターミナル/iTerm2/Warp/Ghostty/cmuxからClaude Code・Codex・Gemini CLIなどをすぐ呼び出せるので、相談しながらコードを書く流れが止まらない。プロジェクト切り替えもキーボード操作だけで完結し、現代のマルチツール開発ワークフローを高速化する「手が覚える」ランチャーです。
+`→`キーひとつでターミナルを開き、macOSターミナル/iTerm2/Warp/Ghostty/cmux/HayattyからClaude Code・Codex・Gemini CLIなどをすぐ呼び出せるので、相談しながらコードを書く流れが止まらない。プロジェクト切り替えもキーボード操作だけで完結し、現代のマルチツール開発ワークフローを高速化する「手が覚える」ランチャーです。
 
 ---
 
@@ -175,7 +175,7 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 - cmux CLI の stdout/stderr は一時ファイルに分けて回収し、大きな stderr 出力でもデッドロックしないように処理。実行するコマンドは引数に載せず、本人だけが読める一時ファイルから標準入力で渡す（パイプで渡すと、CLI が先に終わったときに SIGPIPE でランチャーが落ちるため）。削除処理をファイルハンドル取得前に予約し、stderr 側のハンドル取得失敗時も FD と一時ファイルを残さない
 - AppleScript 実行（`osascript`）の stderr Pipe ハンドルは取得直後に `defer` で close し、cmux CLI 経路と同じく FD リークを防止
 - `Process` の stdout/stderr 破棄には `FileHandle.nullDevice` を使わず、各プロセス専用の書き込み用 `/dev/null` ハンドルを使って短命 CLI の false negative を防止
-- デフォルトターミナル（macOSターミナル / iTerm2 / Warp / Ghostty / cmux）で実行
+- デフォルトターミナル（macOSターミナル / iTerm2 / Warp / Ghostty / cmux / Hayatty）で実行
 - Terminal.app は `/System/Applications/Utilities/Terminal.app` を優先し、存在しない環境では従来パスにフォールバック
 - 例: `dev` → `pnpm dev`、`build` → `pnpm build`
 
@@ -183,17 +183,18 @@ OCRusを別の作業ツリーで変更する場合は `make native OCRUS_SOURCE_
 
 #### ターミナル自動化方式
 
-2026年12月3日に、各端末の実機辞書と公式資料を確認しました。cmux だけは 2.0.0 への更新を受けて、2026年12月17日に確認し直しました。[Terminal の辞書を開く手順](https://support.apple.com/guide/terminal/trml1003/mac)
+Terminal.app・iTerm2・Ghostty・Warp は2026年12月3日、cmux は12月17日、Hayatty は12月20日に確認しました。[Terminal の辞書を開く手順](https://support.apple.com/guide/terminal/trml1003/mac)
 
 | ターミナル | 実機のバージョン | コマンド実行方式 |
 |---|---|---|
 | Terminal.app | 2.15 | AppleScript の `do script` |
 | iTerm2 | 3.7.1 | AppleScript の `create window with default profile` + `write text` |
 | Ghostty | 1.4.0 | AppleScript の `new window` + `input text "...\n"`。失敗時は `.command` |
+| Hayatty | 開発版（112bc86、b11e129） | AppleScript の `create workspace` で作成したワークスペースのタブを指定して `do script` |
 | cmux | 2.0.0 | AppleScript の辞書がないため CLI。`workspace create --focus` で作った端末へ `terminal send` で入力 |
 | Warp | 0.2026.09.16.08.27.02 | AppleScript 辞書がないため `.command` |
 
-[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty の公式資料](https://ghostty.org/docs/features/applescript)と 1.4.0 の実機辞書で、現行の `new window` / `input text` を再確認しました。AppleScript を使う3端末のテンプレートは `osacompile` でも構文を確認しました。この調査では端末へコマンドを送信していません。
+[iTerm2 の公式資料](https://iterm2.com/documentation-scripting.html)では AppleScript はメンテナンスモードですが、上記 API は利用できます。[Ghostty の公式資料](https://ghostty.org/docs/features/applescript)と 1.4.0 の実機辞書で、現行の `new window` / `input text` を再確認しました。Terminal.app・iTerm2・Ghostty のテンプレートは `osacompile` でも構文を確認しました。この調査では端末へコマンドを送信していません。
 
 cmux 2.0.0 は作り直された版です。AppleScript の辞書は標準スイートだけになり、`new window` や `input text` はなくなりました。0.x の CLI のコマンド（`new-workspace`、`select-workspace` など）も削除されています（[cmux の CLI 契約](https://github.com/manaflow-ai/cmux/blob/v2.0.0/docs/cli-contract.md#removed)）。そのため cmux は CLI だけで操作します。ディレクトリは `cmux open <ディレクトリ> --focus` で開き、フォルダ名のワークスペースができます。カスタムコマンドは、`cmux workspace create --focus` で作った端末へ `cmux terminal <端末ID> send --text - --wait none` で入力します。どちらも、フォーカスを動かさない指定で作ったワークスペースで、作業ディレクトリと送ったコマンドの実行結果を確かめ、確認後に閉じました。
 
@@ -241,7 +242,7 @@ Warp は実機の `sdef` がエラー -192 となり、`Info.plist` の `NSApple
   - **頭文字キーで即座に起動**: `W`(Windsurf)、`C`(Cursor)、`V`(VS Code)、`A`(Antigravity)、`Z`(Zed)
   - 対応エディタ: Antigravity、Cursor、VS Code、Windsurf、Zed
 - **ターミナル統合**: ディレクトリ選択時に`→`キーでターミナルを開く
-  - 対応ターミナル: macOSターミナル（常に利用可能）、iTerm2、Warp、Ghostty、cmux
+  - 対応ターミナル: macOSターミナル（常に利用可能）、iTerm2、Warp、Ghostty、cmux、Hayatty
   - インストール済みのターミナルのみが選択肢に表示される
 
 ### キャッシュ管理
@@ -468,6 +469,9 @@ xattr -d com.apple.quarantine "/Applications/Ignitero Launcher.app"
 - Warp（インストール済みの場合）
 - Ghostty（インストール済みの場合）
 - cmux（インストール済みの場合）
+- Hayatty（インストール済みの場合）
+
+Hayatty は `~/Applications/Hayatty.app` または `/Applications/Hayatty.app` に配置すると選べます。フォルダを開くと、そのフォルダを作業場所にした新しいワークスペースが前面に出ます。更新前の Hayatty も起動中の場合は、現在のアプリのプロセスを選んで Apple Events を送り、同じプロセスを前面に出します。カスタムコマンドも毎回新しいワークスペースで実行します。
 
 > **cmux を使用する場合**: cmux 2.0 以降が必要です。ディレクトリはフォルダ名のワークスペースとして開きます。ディレクトリを開く操作とカスタムコマンドの実行は、cmux.app に同梱された CLI で行います。
 

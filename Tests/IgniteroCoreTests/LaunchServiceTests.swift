@@ -44,7 +44,7 @@ struct EditorTypeTests {
 struct TerminalTypeAllCasesTests {
 
   @Test func allCasesCount() {
-    #expect(TerminalType.allCases.count == 5)
+    #expect(TerminalType.allCases.count == 6)
   }
 
   @Test func allCasesContainsExpected() {
@@ -54,6 +54,7 @@ struct TerminalTypeAllCasesTests {
     #expect(cases.contains(.ghostty))
     #expect(cases.contains(.warp))
     #expect(cases.contains(.cmux))
+    #expect(cases.contains(.hayatty))
   }
 
   @Test func rawValues() {
@@ -62,6 +63,7 @@ struct TerminalTypeAllCasesTests {
     #expect(TerminalType.ghostty.rawValue == "ghostty")
     #expect(TerminalType.warp.rawValue == "warp")
     #expect(TerminalType.cmux.rawValue == "cmux")
+    #expect(TerminalType.hayatty.rawValue == "hayatty")
   }
 
   @Test func codable() throws {
@@ -162,6 +164,7 @@ struct LaunchServiceAppNameTests {
     #expect(LaunchService.appName(for: .ghostty) == "Ghostty.app")
     #expect(LaunchService.appName(for: .warp) == "Warp.app")
     #expect(LaunchService.appName(for: .cmux) == "cmux.app")
+    #expect(LaunchService.appName(for: .hayatty) == "Hayatty.app")
   }
 
   @Test func terminalDisplayNames() {
@@ -170,6 +173,7 @@ struct LaunchServiceAppNameTests {
     #expect(LaunchService.displayName(for: .ghostty) == "Ghostty")
     #expect(LaunchService.displayName(for: .warp) == "Warp")
     #expect(LaunchService.displayName(for: .cmux) == "cmux")
+    #expect(LaunchService.displayName(for: .hayatty) == "Hayatty")
   }
 }
 
@@ -306,7 +310,7 @@ struct LaunchServiceAppleScriptEscapingEdgeCaseTests {
 
   @Test(
     "AppleScript の文字列に変換してもコマンドと作業パスの制御文字を保持する",
-    arguments: [TerminalType.terminal, .iterm2, .ghostty], ["\r", "\r\n"])
+    arguments: [TerminalType.terminal, .iterm2, .ghostty, .hayatty], ["\r", "\r\n"])
   @MainActor
   func appleScriptCommandRoundTrips(terminal: TerminalType, lineBreak: String) throws {
     let command = "printf '%s' 'line\(lineBreak)break\n\\\"日本語'"
@@ -653,7 +657,7 @@ struct LaunchServiceAppleScriptCoverageTests {
         workingDirectory: nil
       )
       switch terminal {
-      case .terminal, .iterm2, .ghostty:
+      case .terminal, .iterm2, .ghostty, .hayatty:
         // AppleScript 対応ターミナルは非空を期待する。
         #expect(!script.isEmpty, "\(terminal) は空でない AppleScript を返すべき")
       case .warp, .cmux:
@@ -664,7 +668,7 @@ struct LaunchServiceAppleScriptCoverageTests {
   }
 
   @Test func appleScriptTerminalsContainActivate() {
-    // AppleScript 対応ターミナルはすべて activate を含む。
+    // Hayatty の前面表示には AppKit を使う。
     let appleScriptTerminals: [TerminalType] = [.terminal, .iterm2, .ghostty]
     for terminal in appleScriptTerminals {
       let script = LaunchService.appleScript(
@@ -1289,7 +1293,7 @@ struct LaunchServiceAppleScriptPropertiesTests {
 
   @Test("AppleScript 対応ターミナルはコマンドが空でも非空文字列を返す")
   func appleScriptIsNonEmptyForSupportedTerminals() {
-    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty]
+    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty, .hayatty]
     for terminal in supported {
       let script = LaunchService.appleScript(
         for: terminal,
@@ -1322,7 +1326,7 @@ struct LaunchServiceAppleScriptPropertiesTests {
 
   @Test("AppleScript 対応ターミナルは作業ディレクトリ付与時に cd が含まれる")
   func appleScriptIncludesCdWhenWorkingDirectorySupplied() {
-    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty]
+    let supported: [TerminalType] = [.terminal, .iterm2, .ghostty, .hayatty]
     for terminal in supported {
       let script = LaunchService.appleScript(
         for: terminal,
@@ -1356,6 +1360,16 @@ struct LaunchServiceAppleScriptPropertiesTests {
           .ghostty,
           ["tell application \"Ghostty\"", "new window", "input text \"echo matrix\\n\" to term"],
           ["do script", "write text"]
+        ),
+        (
+          .hayatty,
+          [
+            #"tell application id "dev.owayo.hayatty""#,
+            "set newWorkspace to (create workspace) as integer",
+            "set targetTab to (current tab ID workspace ID newWorkspace) as integer",
+            #"do script "echo matrix" workspace ID newWorkspace tab ID targetTab"#,
+          ],
+          ["create tab", "activate", "write text", "input text"]
         ),
         (
           .cmux,

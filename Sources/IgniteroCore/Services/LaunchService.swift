@@ -65,6 +65,7 @@ public struct LaunchService: Launching, Sendable {
     case .ghostty: "Ghostty.app"
     case .warp: "Warp.app"
     case .cmux: "cmux.app"
+    case .hayatty: "Hayatty.app"
     }
   }
 
@@ -75,6 +76,7 @@ public struct LaunchService: Launching, Sendable {
     case .ghostty: "Ghostty"
     case .warp: "Warp"
     case .cmux: "cmux"
+    case .hayatty: "Hayatty"
     }
   }
 
@@ -109,7 +111,7 @@ public struct LaunchService: Launching, Sendable {
       } else {
         terminalLegacyPath
       }
-    case .iterm2, .ghostty, .warp, .cmux:
+    case .iterm2, .ghostty, .warp, .cmux, .hayatty:
       resolveApplicationPath(appName(for: terminal))
     }
   }
@@ -162,6 +164,15 @@ public struct LaunchService: Launching, Sendable {
           set w to new window
           set term to focused terminal of selected tab of w
           input text "\(scriptCommand)\\n" to term
+        end tell
+        """
+    case .hayatty:
+      return """
+        tell application id "\(HayattyAutomation.bundleID)"
+          set newWorkspace to (create workspace) as integer
+          set targetTab to (current tab ID workspace ID newWorkspace) as integer
+          do script "\(scriptCommand)" workspace ID newWorkspace tab ID targetTab
+          return result as integer
         end tell
         """
     case .cmux, .warp:
@@ -366,6 +377,8 @@ public struct LaunchService: Launching, Sendable {
       try await Self.ensureCmuxRunning()
       try Self.openDirectoryWithCmuxCLI(directory)
       Self.activateCmux()
+    case .hayatty:
+      try await HayattyAutomation.openDirectory(path).perform()
     default:
       let terminalURL = URL(fileURLWithPath: terminalPath)
       let dirURL = URL(fileURLWithPath: path)
@@ -409,6 +422,10 @@ public struct LaunchService: Launching, Sendable {
       try await Self.ensureCmuxRunning()
       try Self.runCommandWithCmuxCLI(command, workingDirectory: workingDirectory)
       Self.activateCmux()
+
+    case .hayatty:
+      let input = Self.shellCommand(command, workingDirectory: workingDirectory)
+      try await HayattyAutomation.runCommand(input).perform()
 
     case .warp:
       try await Self.executeCommandViaCommandScript(

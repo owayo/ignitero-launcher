@@ -9,6 +9,7 @@ public enum TerminalType: String, Codable, Sendable, CaseIterable {
   case ghostty
   case warp
   case cmux
+  case hayatty
 }
 
 public enum OpenMode: String, Codable, Sendable, CaseIterable {

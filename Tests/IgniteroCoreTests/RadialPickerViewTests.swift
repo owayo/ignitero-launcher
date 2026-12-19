@@ -271,12 +271,12 @@ struct RadialPickerItemFactoryEditorTests {
 @Suite("RadialPickerItemFactory Terminal Items")
 struct RadialPickerItemFactoryTerminalTests {
 
-  @Test func terminalItemsProduces5Items() {
+  @Test func terminalItemsIncludeEveryTerminalInOrder() {
     let terminals: [TerminalInfo] = TerminalType.allCases.map { type in
       TerminalInfo(id: type, name: type.rawValue, appName: "\(type.rawValue).app", installed: true)
     }
     let items = RadialPickerItemFactory.terminalItems(from: terminals)
-    #expect(items.count == 5)
+    #expect(items.map(\.id) == TerminalType.allCases.map(\.rawValue))
   }
 
   @Test func terminalItemsHaveNoShortcutKeys() {
