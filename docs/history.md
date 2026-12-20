@@ -4,8 +4,8 @@
 
 設定ウィンドウが、ランチャーやほかのアプリの後ろに回る問題を直しました。ランチャーの⚙️から開くと、ランチャーが設定ウィンドウの上に残り、キー入力もランチャーに入ったままでした。一度ほかのアプリの後ろに回ると、メニューから開き直すしか戻る方法がありませんでした。
 
-- 設定を開くときは、ランチャーを閉じてから設定ウィンドウを手前に出します。ランチャーで `⌘,` を押しても開けます。
-- 設定ウィンドウを開いている間だけ、Dock と `⌘Tab` にアプリのアイコンが出ます。ほかのアプリの後ろに隠れても、Dock のアイコンか `⌘Tab` で戻れます。閉じるとメニューバー常駐に戻ります。
+- 設定を開くときは、ランチャーを閉じてから設定ウィンドウを手前に出します。ランチャーで `⌘` + `,` を押しても開けます。
+- 設定ウィンドウを開いている間だけ、Dock と `⌘` + `Tab` にアプリのアイコンが出ます。ほかのアプリの後ろに隠れても、Dock のアイコンか `⌘` + `Tab` で戻れます。閉じるとメニューバー常駐に戻ります。
 - 設定ウィンドウを開いたままランチャーを出したときは、設定ウィンドウをクリックするとランチャーが閉じます。
 - フォルダの選択は、設定ウィンドウに付くシートで開きます。
 - ウィンドウの位置と大きさを次回も使います。ポインタが前回と別の画面にあるときは、その画面の中央に開きます。
@@ -443,7 +443,7 @@ cmux 2.0.0 に更新すると、ディレクトリを cmux で開けなくなる
   - Warp 0.2026.05.20.09.21.03: GitHub Issue #3364 が Open のままで AppleScript 非対応。Tavily 検索・実機検証（`sdef` がエラー -10827、Info.plist に `NSAppleScriptEnabled` / `OSAScriptingDefinition` キーなし、`do script` / `input text` が構文エラー）で再確認し、`.command` 方式を維持
 - リファクタリング要否を astro-sight で確認（最大循環的複雑度 8、関数は適切に分割済みのため大規模リファクタリングは不要）
 - コードベース全体レビューを 5 並列のレビューエージェントで実施。報告された確信度=高の 8 件をすべて自己検証し、誤検出・実害なし・パフォーマンス領域の 6 件を除外、codex(gpt-5.5) のセカンドオピニオンを併用して確実なバグ 2 件を修正:
-  - EmojiPickerPanel: styleMask に `.closable` が含まれ、タイトルバーの × ボタンで `close()` されると `dismissPanel()`（`orderOut` + `onDismiss`）を経由せず `onDismiss` が呼ばれないため、`WindowManager.isPickerVisible` が `true` のまま固着し以降の Option+Space でランチャー表示が壊れる問題を修正。EditorPickerPanel / TerminalPickerPanel と同様に `.closable` を除去し、閉じる操作を Escape / 絵文字選択 / Option+Space に統一
+  - EmojiPickerPanel: styleMask に `.closable` が含まれ、タイトルバーの × ボタンで `close()` されると `dismissPanel()`（`orderOut` + `onDismiss`）を経由せず `onDismiss` が呼ばれないため、`WindowManager.isPickerVisible` が `true` のまま固着し以降の `Option` + `Space` でランチャー表示が壊れる問題を修正。EditorPickerPanel / TerminalPickerPanel と同様に `.closable` を除去し、閉じる操作を Escape / 絵文字選択 / `Option` + `Space` に統一
   - SettingsView (DirectoriesSettingsTab) / SettingsManager: ディレクトリ一覧が `ForEach(..., id: \.offset)` + キャプチャした index で更新・削除していたため、行の `@State`（`isEditing` / `editedDirectory`）が削除・並び替え後に別ディレクトリへ引き継がれ、誤った行を更新し得る問題を修正。CommandsSettingsTab と同様に `id: \.path` + `firstIndex(path:)` 再検索へ統一し、`addDirectory` を path 一意（重複時は置換）にして行 identity の重複を防止
 - テスト数を 932 → 942 に増加
   - EmojiPickerPanel: styleMask に `.closable` を含まないことを検証する回帰テストを 1 件追加
@@ -461,7 +461,7 @@ cmux 2.0.0 に更新すると、ディレクトリを cmux で開けなくなる
 - コードベース全体レビュー実施。codex(gpt-5.5) のセカンドオピニオンで 3 件とも確実なバグと確認し、以下を修正:
   - UpdateChecker: `VersionComparator.parseVersion` が `compactMap` でプレリリース/ビルドメタ付きセグメントを脱落させ、`1.2.0-beta.1` を `[1, 2, 1]`（=1.2.1）と誤認していた問題を修正。コア部分（`-` / `+` より前）のみを `omittingEmptySubsequences: false` で 0 埋めパースするようにした
   - SearchService / AppCoordinator: 選択履歴の keyword を生クエリのまま保存する一方、検索時は正規化済みクエリと比較していたため、大文字・全角・前後空白を含む検索語で履歴ブーストが効かない問題を修正。記録時に `SearchQueryNormalizer.normalize` を適用し、比較側でも正規化して既存履歴を救済
-  - AppCoordinator: `showEmojiPicker` が `windowManager.showPicker()` を呼ばず `isPickerVisible` を立てないため、Emoji ピッカー表示中に Option+Space を押すと `onCloseAllPickers` が機能せず Emoji パネルが残ったままランチャーが二重表示される問題を修正。Editor / Terminal ピッカーと同様に `showPicker()` / `hidePicker()` で状態管理するよう統一
+  - AppCoordinator: `showEmojiPicker` が `windowManager.showPicker()` を呼ばず `isPickerVisible` を立てないため、Emoji ピッカー表示中に `Option` + `Space` を押すと `onCloseAllPickers` が機能せず Emoji パネルが残ったままランチャーが二重表示される問題を修正。Editor / Terminal ピッカーと同様に `showPicker()` / `hidePicker()` で状態管理するよう統一
 - テスト数を 924 → 932 に増加
   - VersionComparator: プレリリース（`1.2.0-beta.1`）/ ビルドメタ（`1.2.0+build.1`）が次パッチ版と誤認されない回帰テストを 3 件追加
   - SearchService: 大文字（`SAF`）・全角（`ｓａｆ`）の履歴 keyword でも正規化により履歴ブーストが効く回帰テストを 2 件追加
