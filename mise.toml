@@ -1,5 +1,5 @@
 # このリポジトリのツールチェーン。ローカル (Makefile) と CI の両方がここを正とする。
-# 版を変えたら `mise lock --platform macos-arm64,macos-x64` で mise.lock も作り直す。
+# 版を変えたら `mise lock --platform macos-arm64` で mise.lock も作り直す。
 #
 # Swift は Xcode のツールチェーン (macOS 26 SDK) を使うため mise では管理しない。
 # mise 自身の版はここに書けない (CI は jdx/mise-action が公開から 14 日以上たった版を入れる)。

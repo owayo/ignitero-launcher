@@ -151,7 +151,7 @@ Tests/
 ## 開発コマンド
 
 2026-12-03 の点検で GRDB.swift を 7.12.1 に更新した。SwiftPM の依存を解決する前に `make native` で XCFramework を作る。
-端末5種の実機辞書と AppleScript 対応4種の構文確認結果は [README の端末対応表](README.md#ターミナル自動化方式) に記載した。
+端末5種の実機辞書と AppleScript 対応4種の構文確認結果は [端末対応表](docs/features.md#ターミナル自動化方式) に記載した。
 
 - `SettingsManager.load()` は、ID が欠落または null の旧形式のコマンドに割り当てた UUID を元の JSON に一度だけ書き込む。既存 ID と未知のフィールドは保持する。
 - フォルダ追加画面で登録済みのパスを選び直した場合は、設定の保存とキャッシュの再構築を省く。末尾のスラッシュはスキャンと同じ規則で扱う。
@@ -196,9 +196,15 @@ Apple Events が -1743 で失敗することがある。送り先と前面表示
 
 Python の版は `mise.toml` が正（`scripts/update_emoji_keywords.py` 用）。Makefile は `$(RUN) python3`（= `mise exec -- python3`）で呼ぶ。`mise install` は PATH に載せないため、素の `python3` だと `mise activate` していない環境（IDE・GUI から起動した make）で別の版が動く。mise が見つからないと Python を使うターゲットは `$(error ...)` で止まる（黙って PATH のツールへ落とさない）。PATH のツールを使うときは `SYSTEM_TOOLS=1` を明示する。mise.toml のツールを呼ばないターゲットは `NO_MISE_TARGETS` に足す（判定は make がファイルを読む時点で動くため、後ろで `+=` しても効かない）。
 
-- `mise.lock` は CI（`jdx/mise-action`、`minimum_release_age: 14d`、`MISE_LOCKED=1`）が使う mise で読める書式にする。手元の新しい mise で新規作成すると書式 3（mise 2026.9.16 で導入）になり、CI の mise が 2026.9.16 未満のうちは読めずに `--locked` が落ちる。既存の lock は書き込み時に書式が保たれるので、版を変えたら既存の `mise.lock` を残したまま `mise lock --platform macos-arm64,macos-x64` で更新する（作り直す場合は CI と同じ版の mise を使う）
+- `mise.lock` は CI（`jdx/mise-action`、`minimum_release_age: 14d`、`MISE_LOCKED=1`）が使う mise で読める書式にする。手元の新しい mise で新規作成すると書式 3（mise 2026.9.16 で導入）になり、CI の mise が 2026.9.16 未満のうちは読めずに `--locked` が落ちる。既存の lock は書き込み時に書式が保たれるので、版を変えたら既存の `mise.lock` を残したまま `mise lock --platform macos-arm64` で更新する（作り直す場合は CI と同じ版の mise を使う）
 - GitHub Actions の `uses:` はコミット SHA に固定し、版をコメントに残す（例: `actions/checkout@<SHA> # v7.0.1`）。`depup --github-actions` が、同じメジャーの中で公開から一定期間たった版へ更新する。タグ（`@v7`）の指定に戻さない。未認証だと GitHub API の回数制限で失敗するので、`GH_TOKEN=$(gh auth token)` を付けて実行する
 - Swift は Xcode のツールチェーン（macOS 26 SDK）を使うため mise では管理しない
+
+### ビルドと配布
+
+- macOS は Apple Silicon のみ。`make setup` で依存を準備し、`make ci` でテストと同梱リソースの検証を行う。
+- GitHub Actions では非公開サブモジュール `Native/ocrus` の取得に `OCRUS_READ_TOKEN` が必要。対象リポジトリの Contents 読み取りだけを許可する。CI と Release は親リポジトリに記録されたコミットを取得する。
+- リリースの版更新は `chore(release): v<version>` の 1 行。DMG と SHA-256 の一覧には版を付ける。
 
 ### コード署名とアクセシビリティ権限
 
@@ -223,7 +229,7 @@ ad-hoc 署名 (`codesign --sign -`) は再ビルドのたびに cdhash が変わ
 
 ## 検索の性能計測
 
-`IGNITERO_SEARCH_BENCHMARK=1 swift test --filter SearchBenchmarkTests` で任意のベンチマークを実行する。
+`IGNITERO_SEARCH_BENCHMARK=1 swift test --arch arm64 --filter SearchBenchmarkTests` で任意のベンチマークを実行する。
 通常のテストではスキップし、時間の合否判定は行わない。20・500・2,000 アプリと履歴50件を使い、
 各ケースのウォームアップ5回後に7標本を出力する。比較は同じビルド条件で別プロセスを3回起動し、
 スレッドCPU時間を主指標にする。経過時間、結果の署名、テストプロセス自身の最大RSSも記録する。

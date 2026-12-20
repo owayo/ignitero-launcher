@@ -34,7 +34,7 @@ private struct CategoryTabButton: View {
     // EmojiCategory.localizedName / labelText は EmojiKit 内で Bundle.module を
     // 参照しており、.app 配置時に SwiftPM のリソースバンドル解決が失敗して
     // assertionFailure → SIGTRAP でアプリ全体がクラッシュするため使用禁止。
-    // 詳細は CLAUDE.md の EmojiKit クラッシュ回避ルールを参照。
+    // 詳細は AGENTS.md の EmojiKit クラッシュ回避ルールを参照。
     .help(EmojiCategoryDisplayName.text(for: cat))
   }
 }

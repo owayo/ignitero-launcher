@@ -9,26 +9,47 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 env:
   APP_NAME: IgniteroLauncher
   BUNDLE_NAME: IgniteroLauncher.app
-  DMG_NAME: IgniteroLauncher.dmg
   # mise.lock に記録した URL と checksum でのみツールを取得し、lock の書き換えも禁じる。
   MISE_LOCKED: "1"
 
 jobs:
   prepare-release:
     name: Prepare Release
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.bump.outputs.version }}
       tag: ${{ steps.bump.outputs.tag }}
     steps:
+      - name: Check release prerequisites
+        if: ${{ !inputs.dry_run }}
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HAS_OCRUS_TOKEN: ${{ secrets.OCRUS_READ_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Only the default branch can publish a release."
+            exit 1
+          fi
+          if [[ "$HAS_OCRUS_TOKEN" != true ]]; then
+            echo "::error::Configure OCRUS_READ_TOKEN before publishing."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+          fetch-depth: 0
 
       - name: Configure Git
         run: |
@@ -38,41 +59,42 @@ jobs:
       - name: Bump version
         id: bump
         run: |
-          YEAR=$(date +%y)
-          MONTH=$(date +%-m)
-
-          CURRENT=$(grep 'CFBundleShortVersionString' -A1 Resources/Info.plist | grep '<string>' | sed 's/.*<string>\(.*\)<\/string>.*/\1/')
-          echo "Current version: ${CURRENT}"
-
-          if echo "${CURRENT}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            OLD_YEAR=$(echo "${CURRENT}" | cut -d. -f1)
-            OLD_MONTH=$(echo "${CURRENT}" | cut -d. -f2)
-            OLD_COUNTER=$(echo "${CURRENT}" | cut -d. -f3)
-            if [ "${OLD_YEAR}" = "${YEAR}" ] && [ "${OLD_MONTH}" = "${MONTH}" ]; then
-              NEW_COUNTER=$((OLD_COUNTER + 1))
-            else
-              NEW_COUNTER=0
-            fi
-          else
-            NEW_COUNTER=0
+          set -euo pipefail
+          MONTH=$(TZ=Asia/Tokyo date +%y.%-m)
+          CURRENT=$(python3 -c 'import plistlib; print(plistlib.load(open("Resources/Info.plist", "rb"))["CFBundleShortVersionString"])')
+          COUNTER=100
+          if [[ "${CURRENT%.*}" == "$MONTH" && "${CURRENT##*.}" =~ ^[0-9]+$ ]]; then
+            previous=$((10#${CURRENT##*.}))
+            if (( previous >= 100 )); then COUNTER=$((previous + 1)); fi
           fi
-
-          NEW_VERSION="${YEAR}.${MONTH}.${NEW_COUNTER}"
-          echo "New version: ${NEW_VERSION}"
-
-          # Info.plist のバージョンを更新する
-          sed -i "s|<string>${CURRENT}</string>|<string>${NEW_VERSION}</string>|" Resources/Info.plist
-
-          echo "version=${NEW_VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${NEW_VERSION}" >> "$GITHUB_OUTPUT"
+          VERSION="$MONTH.$COUNTER"
+          TAG="v$VERSION"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            echo "::error::Tag $TAG already exists"
+            exit 1
+          fi
+          python3 - "$VERSION" <<'PY'
+          import pathlib, plistlib, sys
+          manifest = pathlib.Path("Resources/Info.plist")
+          plist = plistlib.loads(manifest.read_bytes())
+          plist["CFBundleShortVersionString"] = sys.argv[1]
+          manifest.write_bytes(plistlib.dumps(plist, sort_keys=False))
+          PY
+          {
+            echo "version=$VERSION"
+            echo "tag=$TAG"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Commit and tag
         if: ${{ !inputs.dry_run }}
+        env:
+          TAG: ${{ steps.bump.outputs.tag }}
         run: |
+          set -euo pipefail
           git add Resources/Info.plist
-          git commit -m "Release ${{ steps.bump.outputs.tag }}"
-          git tag -a "${{ steps.bump.outputs.tag }}" -m "Release ${{ steps.bump.outputs.tag }}"
-          git push origin HEAD "${{ steps.bump.outputs.tag }}"
+          git commit -m "chore(release): ${TAG}"
+          git tag -a "$TAG" -m "$TAG"
+          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$TAG"
 
       - name: Dry run info
         if: ${{ inputs.dry_run }}
@@ -84,27 +106,41 @@ jobs:
     name: Build & Package
     needs: prepare-release
     if: ${{ !inputs.dry_run }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            runner: macos-26
-          - arch: x86_64
-            runner: macos-26-intel
-    # 各アーキを Apple Silicon / Intel のネイティブランナーで直接ビルドする。
-    # Package.swift の platforms: [.macOS(.v26)] と整合させるため Xcode 26 / macOS 26 SDK
-    # を持つ macos-26 系を使用する。
-    runs-on: ${{ matrix.runner }}
+    runs-on: macos-26
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.prepare-release.outputs.tag }}
-          submodules: recursive
+          persist-credentials: false
+
+      - name: Resolve pinned native dependencies
+        id: native
+        env:
+          HAS_OCRUS_TOKEN: ${{ secrets.OCRUS_READ_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$HAS_OCRUS_TOKEN" != true ]]; then
+            echo "::error::Configure OCRUS_READ_TOKEN with read-only access to the OCRus repository."
+            exit 1
+          fi
+          git submodule update --init -- Native/ai-usage
+          echo "ocrus=$(git rev-parse HEAD:Native/ocrus)" >> "$GITHUB_OUTPUT"
+
+      - name: Check out OCRus
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: owayo/ocrus
+          ref: ${{ steps.native.outputs.ocrus }}
+          path: Native/ocrus
+          token: ${{ secrets.OCRUS_READ_TOKEN }}
+          persist-credentials: false
 
       - name: Verify Xcode and Swift
         run: |
           set -euo pipefail
+          [[ $(uname -m) == arm64 ]]
           xcodebuild -version
           swift --version
           sdk_version="$(xcrun --sdk macosx --show-sdk-version)"
@@ -134,11 +170,13 @@ jobs:
       - name: Build release binary
         # Swift 6.3 系の release 最適化で KeyboardShortcuts の SIL シリアライズが
         # crash するため、Makefile と同様に -Onone を付与して回避する。
-        run: swift build -c release -Xswiftc -Onone
+        run: swift build --arch arm64 -c release -Xswiftc -Onone
 
       - name: Create app bundle
         run: |
-          BUNDLE="${{ env.BUNDLE_NAME }}"
+          set -euo pipefail
+          [[ $(lipo -archs ".build/release/$APP_NAME") == arm64 ]]
+          BUNDLE="$BUNDLE_NAME"
           mkdir -p "${BUNDLE}/Contents/MacOS"
           mkdir -p "${BUNDLE}/Contents/Resources"
           cp ".build/release/${{ env.APP_NAME }}" "${BUNDLE}/Contents/MacOS/${{ env.APP_NAME }}"
@@ -196,26 +234,33 @@ jobs:
 
       - name: Create DMG
         run: |
+          set -euo pipefail
           DMG_DIR=$(mktemp -d)
           cp -R "${{ env.BUNDLE_NAME }}" "${DMG_DIR}/"
           ln -s /Applications "${DMG_DIR}/Applications"
-          DMG_FILE="${{ env.APP_NAME }}-${{ needs.prepare-release.outputs.version }}-${{ matrix.arch }}.dmg"
+          DMG_FILE="$APP_NAME-$VERSION-arm64.dmg"
           hdiutil create -volname "${{ env.APP_NAME }}" \
             -srcfolder "${DMG_DIR}" \
             -ov -format UDZO \
             "${DMG_FILE}"
           xattr -cr "${DMG_FILE}"
+          hdiutil verify -quiet "$DMG_FILE"
           echo "DMG_FILE=${DMG_FILE}" >> "$GITHUB_ENV"
 
       - name: Upload artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dmg-${{ matrix.arch }}
+          archive: false
+          if-no-files-found: error
           path: ${{ env.DMG_FILE }}
           retention-days: 7
 
   create-release:
     name: Create Release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.prepare-release.outputs.version }}
     needs: [prepare-release, build]
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
@@ -228,18 +273,31 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: ./artifacts
+          pattern: IgniteroLauncher-*-arm64.dmg
+          merge-multiple: true
+          skip-decompress: true
 
-      - name: Display artifacts
-        run: ls -laR ./artifacts/
+      - name: Verify release assets
+        working-directory: artifacts
+        run: |
+          set -euo pipefail
+          asset="$APP_NAME-$VERSION-arm64.dmg"
+          test "$(find . -type f | wc -l)" -eq 1
+          test -s "$asset"
+          sha256sum "$asset" > "SHA256SUMS-$VERSION.txt"
+          sha256sum --check "SHA256SUMS-$VERSION.txt"
 
       - name: Create Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ needs.prepare-release.outputs.tag }}
-          name: Release ${{ needs.prepare-release.outputs.tag }}
+          name: ${{ needs.prepare-release.outputs.tag }}
           draft: false
           prerelease: false
           generate_release_notes: true
-          files: ./artifacts/**/*.dmg
+          fail_on_unmatched_files: true
+          files: |
+            ./artifacts/IgniteroLauncher-${{ env.VERSION }}-arm64.dmg
+            ./artifacts/SHA256SUMS-${{ env.VERSION }}.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

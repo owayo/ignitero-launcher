@@ -19,9 +19,7 @@ OCRUS_MODEL_DIR ?= $(HOME)/.ocrus/models
 # 入れず、scripts/setup_provider_logos.py が lock の SHA-256 と照合してから使う。
 PROVIDER_LOGO_CACHE_DIR ?= $(HOME)/.cache/ignitero-launcher/provider-logos
 
-# 引数なしの `make` は絵文字キーワード辞書を生成する (従来どおり)。
-# 下の mise の要否判定がこの値を参照するため、先頭ターゲットに頼らず明示する。
-.DEFAULT_GOAL := emoji-keywords
+.DEFAULT_GOAL := help
 
 # ツールチェーン: mise.toml で固定したツール (python) は `$(RUN) <tool>` で呼ぶ。
 # `mise install` は PATH に載せないため、素の `python3` だとシェルで mise を activate して
@@ -34,7 +32,7 @@ MISE_CANDIDATES ?= $(HOME)/.local/bin/mise /opt/homebrew/bin/mise /usr/local/bin
 # mise.toml のツールを呼ばないターゲット。判定は make がファイルを読む時点で動くため、
 # 追加するときはこの行に足す (後ろで += しても効かない)。
 # dev は bundle と同じくプロバイダーロゴの配置で python を呼ぶため、ここに入れない。
-NO_MISE_TARGETS := build-debug test verify-bundle verify-sign log clean
+NO_MISE_TARGETS := help fmt-check build-debug test verify-bundle verify-sign log clean
 ifeq ($(SYSTEM_TOOLS),1)
 RUN :=
 else
@@ -78,33 +76,66 @@ BUNDLE_PROVIDER_LOGO_DIR := $(BUNDLE_DIR)/Contents/Resources/ProviderLogos
 PROVIDER_LOGO_FILES := \
 	claude.svg openai.svg antigravity.svg grok.svg pixellab.svg LICENSE-lobe-icons.txt
 
+.PHONY: help setup ci check lint fmt-check test-scripts test-ocr-ui
+
+help: ## Show this help
+	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
+
+setup: ## Install the toolchain (mise) and dependencies
+ifneq ($(SYSTEM_TOOLS),1)
+	$(MISE) install
+endif
+	@test -f Native/ocrus/Cargo.toml && test -f Native/ai-usage/Cargo.toml || git submodule update --init --recursive
+
+fmt-check: ## Check Swift formatting (no changes)
+	swift format lint --recursive Sources Tests Package.swift
+
+test-scripts: ## Test Python packaging helpers
+	$(RUN) python3 -m unittest discover -v -s scripts/tests
+
+test-ocr-ui: native ## Test OCR range selection
+	IGNITERO_OCR_UI=1 swift test --arch arm64 --filter OCRSelectionUITests
+
+lint: ## Check shell syntax and Python scripts
+	bash -n scripts/build_native.sh
+	bash -n scripts/smoke_resources.sh
+	$(RUN) python3 -m compileall -q scripts
+
+check: fmt-check lint ## Run static checks
+
+ifneq ($(filter ci,$(MAKECMDGOALS)),)
+export IGNITERO_NATIVE_TESTS := 1
+endif
+ci: check test-scripts setup-ocr-models setup-provider-logos test test-ocr-ui smoke-resources ## Run the CI test suite and verify the bundle
+
 .PHONY: build build-debug bundle install run dev clean test log emoji-keywords verify-sign verify-bundle smoke-resources native setup-ocr-models setup-provider-logos
 
-native:
+native: ## Build the arm64 Rust XCFramework
 	@test -f "$(OCRUS_SOURCE_DIR)/scripts/build-xcframework.sh" || { echo 'Run git submodule update --init --recursive first.' >&2; exit 1; }
 	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" AI_USAGE_SOURCE_DIR="$(AI_USAGE_SOURCE_DIR)" bash scripts/build_native.sh
 
-setup-ocr-models:
+setup-ocr-models: ## Download and verify OCR models
 	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" OCRUS_MODEL_DIR="$(OCRUS_MODEL_DIR)" $(RUN) python3 scripts/setup_ocr_models.py
 
 # プロバイダーロゴを取得し、lock の SHA-256 と照合してキャッシュに置く (CI では事前の取得に使う)。
 # bundle / dev は同じスクリプトに --dest を付け、正規化した SVG を .app へ書き出す。
-setup-provider-logos:
+setup-provider-logos: ## Download and verify provider logos
 	@$(RUN) python3 scripts/setup_provider_logos.py --cache-dir "$(PROVIDER_LOGO_CACHE_DIR)"
 
-emoji-keywords:
+emoji-keywords: ## Generate the emoji search dictionary
 	@$(RUN) python3 scripts/update_emoji_keywords.py
 
-build: native emoji-keywords
-	swift build -c release $(RELEASE_SWIFT_FLAGS)
+build: native emoji-keywords ## Build a release binary for Apple silicon
+	swift build --arch arm64 -c release $(RELEASE_SWIFT_FLAGS)
+	@test "$$(lipo -archs "$(RELEASE_BIN)")" = arm64
 
-build-debug: native
-	swift build -c debug
+build-debug: native ## Build a debug binary for Apple silicon
+	swift build --arch arm64 -c debug
 
-test: native
-	swift test
+test: native ## Run the Swift tests
+	swift test --arch arm64
 
-bundle: build
+bundle: build ## Create and sign the macOS app bundle
 	@rm -rf "$(BUNDLE_DIR)"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/Resources"
@@ -143,7 +174,7 @@ bundle: build
 	@echo "Bundle created: $(BUNDLE_DIR)"
 
 # `.app` に必要なリソースが揃っているか、バージョンが一意かを検証する。
-verify-bundle:
+verify-bundle: ## Verify the app bundle contents
 	@test -s "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/rec.ocnn" -a -s "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/dict.txt" || { echo 'error: OCR model files are missing' >&2; exit 1; }
 	@for f in $(PROVIDER_LOGO_FILES); do \
 		if [ ! -s "$(BUNDLE_PROVIDER_LOGO_DIR)/$$f" ]; then \
@@ -189,10 +220,10 @@ verify-bundle:
 # `.app` を実際に起動してリソース解決の自己診断を行う。
 # ビルドディレクトリの `.bundle` を退避して `Bundle.module` の fallback を無効化するため、
 # 「開発マシンでは動くが `.build` を消すと落ちる」破損を検出できる。
-smoke-resources: bundle
+smoke-resources: bundle ## Test bundled resource resolution
 	@bash scripts/smoke_resources.sh "$(BUNDLE_DIR)" "$(EXEC_NAME)"
 
-install: bundle
+install: bundle ## Install the macOS app in /Applications
 	@osascript -e 'quit app "$(APP_NAME)"' 2>/dev/null || true
 	@sleep 1
 	@rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
@@ -201,17 +232,17 @@ install: bundle
 	@echo "Installed to $(INSTALL_DIR)/$(APP_NAME).app"
 	@open "$(INSTALL_DIR)/$(APP_NAME).app"
 
-run: bundle
+run: bundle ## Launch the bundled release build
 	@open "$(BUNDLE_DIR)"
 
 # 「権限を許可しているのに Option+Space が効かない」ときに、署名が ad-hoc へ
 # fallback していないかを確認する。Authority=owayo local dev なら固定署名。
-verify-sign:
+verify-sign: ## Verify the installed app signature
 	@codesign --verify --strict --verbose=2 "$(INSTALL_DIR)/$(APP_NAME).app"
 	@codesign -dv --verbose=2 "$(INSTALL_DIR)/$(APP_NAME).app" 2>&1 \
 		| grep -e '^Identifier=' -e '^Authority=' -e '^Signature='
 
-dev: build-debug
+dev: build-debug ## Build and run the debug app
 	@rm -rf "$(BUNDLE_DIR)"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/Resources"
@@ -247,10 +278,10 @@ dev: build-debug
 
 # アプリの os.Logger は全箇所 subsystem "com.ignitero.launcher" で書いている (バンドル ID とは別)。
 # バンドル ID で絞ると 1 件も表示されない。
-log:
+log: ## Stream the app log
 	@echo "Streaming logs for $(LOG_SUBSYSTEM)... (Ctrl+C to stop)"
 	@log stream --predicate 'subsystem == "$(LOG_SUBSYSTEM)"' --level debug
 
-clean:
+clean: ## Remove build artifacts
 	swift package clean
 	@rm -rf "$(BUILD_DIR)/$(APP_NAME).app"
