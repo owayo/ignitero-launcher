@@ -94,7 +94,7 @@ jobs:
           git add Resources/Info.plist
           git commit -m "chore(release): ${TAG}"
           git tag -a "$TAG" -m "$TAG"
-          git push --atomic origin "HEAD:$GITHUB_REF" "refs/tags/$TAG"
+          git push --atomic origin "HEAD:refs/heads/${GITHUB_REF_NAME}" "refs/tags/${TAG}"
 
       - name: Dry run info
         if: ${{ inputs.dry_run }}
