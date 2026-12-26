@@ -78,8 +78,15 @@ OCR結果パネルも `SafeHostingView.makeContainer` を使う。画面取得�
 - **ショートカット**: KeyboardShortcuts (Option+Space)
 - **テスト**: Swift Testing (`import Testing`, `@Test`, `@Suite`, `#expect`)
 - **パッケージ**: Swift Package Manager
-- **ツール管理**: mise（`mise.toml` で Python のみ固定。Swift は Xcode のツールチェーンを使い mise では管理しない）
+- **ツール管理**: mise（`mise.toml` で Python と GNU Make を固定。Swift は Xcode のツールチェーンを使う）
 - **最小OS**: macOS 26
+
+## ターミナルと選択操作の検証（2026-12-26）
+
+- iTerm2 は `create window with default profile` が返した窓を保持し、その窓のセッションへ送る。入力時に `current window` を引き直すと、間に前面へ出てきた別の窓へ送ってしまう。
+- Terminal、iTerm2、Ghostty の `osascript` と cmux CLI は `LaunchService.commandInput` で入力を渡す。引数に本文を載せるとプロセス一覧に表示され、長いスクリプトでは起動に失敗する。標準エラーの詳細は公開ログに出さない。Hayatty は辞書の命令を同じ PID に Apple Events で送る。
+- Warp と Ghostty 用の `.command` は権限 0700 で作り、開けなければ即時削除する。成功直後に削除すると端末が読み込めないため、期限切れの掃除に任せる。`LaunchServiceTests` では実際の端末に送信せず、標準入力の長さ、エラー、権限、削除を検証する。
+- エディタとターミナルの選択位置は移動前にも範囲を検査する。範囲外なら下移動で先頭、上移動で末尾を選ぶ。`SelectionIndexBoundaryTests` に整数の上下限を含める。
 
 ## プロジェクト構造
 
@@ -194,6 +201,8 @@ Apple Events が -1743 で失敗することがある。送り先と前面表示
 
 ### ツールの版（mise）
 
+GNU Make はネイティブ依存のビルドで CMake が選ぶ `gmake` のために固定する。mise の shim が PATH にあって版が未設定だと、C コンパイラの動作確認で止まる。更新時はルートで `mise install` を実行する。
+
 Python の版は `mise.toml` が正（`scripts/update_emoji_keywords.py` 用）。Makefile は `$(RUN) python3`（= `mise exec -- python3`）で呼ぶ。`mise install` は PATH に載せないため、素の `python3` だと `mise activate` していない環境（IDE・GUI から起動した make）で別の版が動く。mise が見つからないと Python を使うターゲットは `$(error ...)` で止まる（黙って PATH のツールへ落とさない）。PATH のツールを使うときは `SYSTEM_TOOLS=1` を明示する。mise.toml のツールを呼ばないターゲットは `NO_MISE_TARGETS` に足す（判定は make がファイルを読む時点で動くため、後ろで `+=` しても効かない）。
 
 - `mise.lock` は CI（`jdx/mise-action`、`minimum_release_age: 14d`、`MISE_LOCKED=1`）が使う mise で読める書式にする。手元の新しい mise で新規作成すると書式 3（mise 2026.9.16 で導入）になり、CI の mise が 2026.9.16 未満のうちは読めずに `--locked` が落ちる。既存の lock は書き込み時に書式が保たれるので、版を変えたら既存の `mise.lock` を残したまま `mise lock --platform macos-arm64` で更新する（作り直す場合は CI と同じ版の mise を使う）
@@ -237,7 +246,7 @@ ad-hoc 署名 (`codesign --sign -`) は再ビルドのたびに cdhash が変わ
 
 SelectionHistory の保持スコアは、対数へ渡す count だけを 0 以上へ収める。負数の JSON も読めるため、
 NaN や負の無限大で削除候補の比較を壊さない。保存値と検索の補正値は従来の仕様を保つ。
-Python は 3.15.0 へ更新し、mise.lock の書式2と両アーキテクチャの取得元・チェックサムを維持する。
+Python と GNU Make の更新時は mise.lock の書式2と macos-arm64 の取得元・チェックサムを維持する。
 
 ## テスト規約
 

@@ -159,8 +159,10 @@ xattr -d com.apple.quarantine "/Applications/IgniteroLauncher.app"
 5. アプリケーションの場合:
    - `Enter`で起動
 6. コマンドの場合:
-   - `Enter`でデフォルトターミナルで実行
+   - `Enter` で既定のターミナルに送信。iTerm2 では新しく作成したウィンドウに入力します。
 7. `Escape`でウィンドウを閉じる
+
+カスタムコマンドの実行方法はターミナルによって異なります。Terminal、iTerm2、Ghostty、Hayatty で初回に macOS が操作の許可を求めた場合は、対象のアプリ名を確認してください。Warp は `.command` ファイル、cmux 2.x は同梱の CLI を使います。[ターミナル別の実行方法](docs/features.md#ターミナル自動化方式) に確認したバージョンと権限の扱いをまとめています。
 
 ## 設定
 

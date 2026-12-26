@@ -78,64 +78,64 @@ PROVIDER_LOGO_FILES := \
 
 .PHONY: help setup ci check lint fmt-check test-scripts test-ocr-ui
 
-help: ## Show this help
+help: ## このヘルプを表示する
 	@grep -E '^[a-zA-Z0-9_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-22s\033[0m %s\n", $$1, $$2}'
 
-setup: ## Install the toolchain (mise) and dependencies
+setup: ## mise でツールと依存関係を準備する
 ifneq ($(SYSTEM_TOOLS),1)
 	$(MISE) install
 endif
 	@test -f Native/ocrus/Cargo.toml && test -f Native/ai-usage/Cargo.toml || git submodule update --init --recursive
 
-fmt-check: ## Check Swift formatting (no changes)
+fmt-check: ## Swift の書式を変更せずに検査する
 	swift format lint --recursive Sources Tests Package.swift
 
-test-scripts: ## Test Python packaging helpers
+test-scripts: ## パッケージ作成用の Python スクリプトをテストする
 	$(RUN) python3 -m unittest discover -v -s scripts/tests
 
-test-ocr-ui: native ## Test OCR range selection
+test-ocr-ui: native ## OCR の範囲選択をテストする
 	IGNITERO_OCR_UI=1 swift test --arch arm64 --filter OCRSelectionUITests
 
-lint: ## Check shell syntax and Python scripts
+lint: ## シェルの構文と Python スクリプトを検査する
 	bash -n scripts/build_native.sh
 	bash -n scripts/smoke_resources.sh
 	$(RUN) python3 -m compileall -q scripts
 
-check: fmt-check lint ## Run static checks
+check: fmt-check lint ## 静的検査を実行する
 
 ifneq ($(filter ci,$(MAKECMDGOALS)),)
 export IGNITERO_NATIVE_TESTS := 1
 endif
-ci: check test-scripts setup-ocr-models setup-provider-logos test test-ocr-ui smoke-resources ## Run the CI test suite and verify the bundle
+ci: check test-scripts setup-ocr-models setup-provider-logos test test-ocr-ui smoke-resources ## CI のテストとアプリの同梱内容の検証を実行する
 
 .PHONY: build build-debug bundle install run dev clean test log emoji-keywords verify-sign verify-bundle smoke-resources native setup-ocr-models setup-provider-logos
 
-native: ## Build the arm64 Rust XCFramework
+native: ## Rust ライブラリから arm64 用の XCFramework を作成する
 	@test -f "$(OCRUS_SOURCE_DIR)/scripts/build-xcframework.sh" || { echo 'Run git submodule update --init --recursive first.' >&2; exit 1; }
 	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" AI_USAGE_SOURCE_DIR="$(AI_USAGE_SOURCE_DIR)" bash scripts/build_native.sh
 
-setup-ocr-models: ## Download and verify OCR models
+setup-ocr-models: ## OCR モデルを取得して検証する
 	@OCRUS_SOURCE_DIR="$(OCRUS_SOURCE_DIR)" OCRUS_MODEL_DIR="$(OCRUS_MODEL_DIR)" $(RUN) python3 scripts/setup_ocr_models.py
 
 # プロバイダーロゴを取得し、lock の SHA-256 と照合してキャッシュに置く (CI では事前の取得に使う)。
 # bundle / dev は同じスクリプトに --dest を付け、正規化した SVG を .app へ書き出す。
-setup-provider-logos: ## Download and verify provider logos
+setup-provider-logos: ## プロバイダーのロゴを取得して検証する
 	@$(RUN) python3 scripts/setup_provider_logos.py --cache-dir "$(PROVIDER_LOGO_CACHE_DIR)"
 
-emoji-keywords: ## Generate the emoji search dictionary
+emoji-keywords: ## 絵文字の検索辞書を生成する
 	@$(RUN) python3 scripts/update_emoji_keywords.py
 
-build: native emoji-keywords ## Build a release binary for Apple silicon
+build: native emoji-keywords ## Apple シリコン向けのリリース版をビルドする
 	swift build --arch arm64 -c release $(RELEASE_SWIFT_FLAGS)
 	@test "$$(lipo -archs "$(RELEASE_BIN)")" = arm64
 
-build-debug: native ## Build a debug binary for Apple silicon
+build-debug: native ## Apple シリコン向けのデバッグ版をビルドする
 	swift build --arch arm64 -c debug
 
-test: native ## Run the Swift tests
+test: native ## Swift のテストを実行する
 	swift test --arch arm64
 
-bundle: build ## Create and sign the macOS app bundle
+bundle: build ## macOS アプリを作成して署名する
 	@rm -rf "$(BUNDLE_DIR)"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/Resources"
@@ -174,7 +174,7 @@ bundle: build ## Create and sign the macOS app bundle
 	@echo "Bundle created: $(BUNDLE_DIR)"
 
 # `.app` に必要なリソースが揃っているか、バージョンが一意かを検証する。
-verify-bundle: ## Verify the app bundle contents
+verify-bundle: ## アプリの同梱内容を検証する
 	@test -s "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/rec.ocnn" -a -s "$(BUNDLE_DIR)/Contents/Resources/OcrusModels/dict.txt" || { echo 'error: OCR model files are missing' >&2; exit 1; }
 	@for f in $(PROVIDER_LOGO_FILES); do \
 		if [ ! -s "$(BUNDLE_PROVIDER_LOGO_DIR)/$$f" ]; then \
@@ -220,10 +220,10 @@ verify-bundle: ## Verify the app bundle contents
 # `.app` を実際に起動してリソース解決の自己診断を行う。
 # ビルドディレクトリの `.bundle` を退避して `Bundle.module` の fallback を無効化するため、
 # 「開発マシンでは動くが `.build` を消すと落ちる」破損を検出できる。
-smoke-resources: bundle ## Test bundled resource resolution
+smoke-resources: bundle ## アプリが同梱リソースを読み込めるか検証する
 	@bash scripts/smoke_resources.sh "$(BUNDLE_DIR)" "$(EXEC_NAME)"
 
-install: bundle ## Install the macOS app in /Applications
+install: bundle ## /Applications にインストールして起動する
 	@osascript -e 'quit app "$(APP_NAME)"' 2>/dev/null || true
 	@sleep 1
 	@rm -rf "$(INSTALL_DIR)/$(APP_NAME).app"
@@ -232,17 +232,17 @@ install: bundle ## Install the macOS app in /Applications
 	@echo "Installed to $(INSTALL_DIR)/$(APP_NAME).app"
 	@open "$(INSTALL_DIR)/$(APP_NAME).app"
 
-run: bundle ## Launch the bundled release build
+run: bundle ## リリース版のアプリを起動する
 	@open "$(BUNDLE_DIR)"
 
 # 「権限を許可しているのに Option+Space が効かない」ときに、署名が ad-hoc へ
 # fallback していないかを確認する。Authority=owayo local dev なら固定署名。
-verify-sign: ## Verify the installed app signature
+verify-sign: ## インストールしたアプリの署名を検証する
 	@codesign --verify --strict --verbose=2 "$(INSTALL_DIR)/$(APP_NAME).app"
 	@codesign -dv --verbose=2 "$(INSTALL_DIR)/$(APP_NAME).app" 2>&1 \
 		| grep -e '^Identifier=' -e '^Authority=' -e '^Signature='
 
-dev: build-debug ## Build and run the debug app
+dev: build-debug ## デバッグ版をビルドして起動する
 	@rm -rf "$(BUNDLE_DIR)"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/MacOS"
 	@mkdir -p "$(BUNDLE_DIR)/Contents/Resources"
@@ -278,10 +278,10 @@ dev: build-debug ## Build and run the debug app
 
 # アプリの os.Logger は全箇所 subsystem "com.ignitero.launcher" で書いている (バンドル ID とは別)。
 # バンドル ID で絞ると 1 件も表示されない。
-log: ## Stream the app log
+log: ## アプリのログをリアルタイムで表示する
 	@echo "Streaming logs for $(LOG_SUBSYSTEM)... (Ctrl+C to stop)"
 	@log stream --predicate 'subsystem == "$(LOG_SUBSYSTEM)"' --level debug
 
-clean: ## Remove build artifacts
+clean: ## ビルド生成物を削除する
 	swift package clean
 	@rm -rf "$(BUILD_DIR)/$(APP_NAME).app"
