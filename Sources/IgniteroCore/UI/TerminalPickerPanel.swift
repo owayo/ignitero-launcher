@@ -35,13 +35,21 @@ public final class TerminalPickerState {
   /// ハイライトを下に移動する（末尾で先頭にラップ）。
   public func moveDown() {
     guard !terminals.isEmpty else { return }
-    highlightedIndex = (highlightedIndex + 1) % terminals.count
+    if terminals.indices.contains(highlightedIndex), highlightedIndex < terminals.count - 1 {
+      highlightedIndex += 1
+    } else {
+      highlightedIndex = 0
+    }
   }
 
   /// ハイライトを上に移動する（先頭で末尾にラップ）。
   public func moveUp() {
     guard !terminals.isEmpty else { return }
-    highlightedIndex = (highlightedIndex - 1 + terminals.count) % terminals.count
+    if terminals.indices.contains(highlightedIndex), highlightedIndex > 0 {
+      highlightedIndex -= 1
+    } else {
+      highlightedIndex = terminals.count - 1
+    }
   }
 
   /// 現在ハイライトされているターミナルを選択確定する。

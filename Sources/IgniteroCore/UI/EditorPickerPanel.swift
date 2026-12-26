@@ -82,8 +82,8 @@ public final class EditorPickerState {
   /// 選択を下方向に移動する（リストの末尾で先頭に戻る）。
   public func moveDown() {
     guard !availableEditors.isEmpty else { return }
-    if let current = selectedIndex {
-      selectedIndex = (current + 1) % availableEditors.count
+    if let current = selectedIndex, availableEditors.indices.contains(current) {
+      selectedIndex = current == availableEditors.count - 1 ? 0 : current + 1
     } else {
       selectedIndex = 0
     }
@@ -92,8 +92,8 @@ public final class EditorPickerState {
   /// 選択を上方向に移動する（リストの先頭で末尾に戻る）。
   public func moveUp() {
     guard !availableEditors.isEmpty else { return }
-    if let current = selectedIndex {
-      selectedIndex = (current - 1 + availableEditors.count) % availableEditors.count
+    if let current = selectedIndex, availableEditors.indices.contains(current), current > 0 {
+      selectedIndex = current - 1
     } else {
       selectedIndex = availableEditors.count - 1
     }
