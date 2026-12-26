@@ -147,10 +147,11 @@ public struct LaunchService: Launching, Sendable {
         end tell
         """
     case .iterm2:
+      // 作成と入力の間に別の窓が前面に出ても、作成した窓にだけ送る。
       return """
         tell application "iTerm"
-          create window with default profile
-          tell current session of current window
+          set targetWindow to (create window with default profile)
+          tell current session of targetWindow
             write text "\(scriptCommand)"
           end tell
           activate
@@ -408,9 +409,7 @@ public struct LaunchService: Launching, Sendable {
       } catch {
         guard terminal == .ghostty else { throw error }
         // Ghostty は設定やバージョン差分で AppleScript が無効な場合があるため .command 方式にフォールバックする。
-        Self.logger.debug(
-          "Ghostty AppleScript failed. Falling back to command script: \(error.localizedDescription, privacy: .public)"
-        )
+        Self.logger.debug("Ghostty の AppleScript に失敗したため .command で実行します")
         try await Self.executeCommandViaCommandScript(
           command,
           workingDirectory: workingDirectory,
@@ -436,11 +435,28 @@ public struct LaunchService: Launching, Sendable {
     }
   }
 
-  private static func executeAppleScript(_ script: String, terminal: TerminalType) throws {
+  /// コマンドを引数に載せず、子プロセスが先に終了しても書き込み側に SIGPIPE が届かないようにする。
+  private static func commandInput(_ data: Data?) throws -> FileHandle {
+    guard let data else {
+      return try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
+    }
+    let fm = FileManager.default
+    let url = fm.temporaryDirectory.appendingPathComponent("ignitero-stdin-\(UUID().uuidString)")
+    guard fm.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
+    else { throw CocoaError(.fileWriteUnknown) }
+    // 開いたハンドルからは引き続き読める。起動に失敗してもファイル名を残さない。
+    defer { try? fm.removeItem(at: url) }
+    return try FileHandle(forReadingFrom: url)
+  }
+
+  static func executeAppleScript(_ script: String, terminal: TerminalType) throws {
+    let input = try commandInput(Data(script.utf8))
+    defer { try? input.close() }
     let process = Process()
     let stderrPipe = Pipe()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-    process.arguments = ["-e", script]
+    process.arguments = ["-"]
+    process.standardInput = input
     // stdout を破棄してカーネルバッファ溢れによるデッドロックを防ぐ
     process.standardOutput = try nullDeviceForWriting()
     defer { closeFileHandle(process.standardOutput) }
@@ -460,8 +476,9 @@ public struct LaunchService: Launching, Sendable {
         } else {
           "osascript exited with status \(process.terminationStatus)"
         }
+      // 標準エラーにはコマンドやパスが含まれるため、詳細は呼び出し元だけに返す。
       Self.logger.error(
-        "AppleScript execution failed (\(terminal.rawValue), status: \(process.terminationStatus)): \(message, privacy: .public)"
+        "AppleScript の実行失敗 (\(terminal.rawValue, privacy: .public), status: \(process.terminationStatus))"
       )
       throw LaunchError.scriptExecutionFailed(message)
     }
@@ -485,23 +502,33 @@ public struct LaunchService: Launching, Sendable {
       command: command,
       workingDirectory: workingDirectory
     )
-    let tempDir = FileManager.default.temporaryDirectory
-    let scriptPath = tempDir.appendingPathComponent(
+    let terminalURL = URL(fileURLWithPath: terminalPath)
+    try await openCommandScript(scriptContent) { scriptPath in
+      try await NSWorkspace.shared.open(
+        [scriptPath],
+        withApplicationAt: terminalURL,
+        configuration: NSWorkspace.OpenConfiguration()
+      )
+    }
+  }
+
+  static func openCommandScript(_ content: String, open: (URL) async throws -> Void) async throws {
+    let fm = FileManager.default
+    let scriptPath = fm.temporaryDirectory.appendingPathComponent(
       "\(Self.commandScriptPrefix)\(UUID().uuidString).\(Self.commandScriptExtension)"
     )
-    try scriptContent.write(to: scriptPath, atomically: true, encoding: .utf8)
-    try FileManager.default.setAttributes(
-      [.posixPermissions: 0o755],
-      ofItemAtPath: scriptPath.path
-    )
-
-    let terminalURL = URL(fileURLWithPath: terminalPath)
-    let config = NSWorkspace.OpenConfiguration()
-    try await NSWorkspace.shared.open(
-      [scriptPath],
-      withApplicationAt: terminalURL,
-      configuration: config
-    )
+    guard
+      fm.createFile(
+        atPath: scriptPath.path, contents: Data(content.utf8),
+        attributes: [.posixPermissions: 0o700])
+    else { throw CocoaError(.fileWriteUnknown) }
+    do {
+      // 成功時は端末が後から開くため、期限切れの掃除に任せる。
+      try await open(scriptPath)
+    } catch {
+      try? fm.removeItem(at: scriptPath)
+      throw error
+    }
   }
 
   // MARK: - cmux 2.x（CLI）
@@ -738,13 +765,11 @@ public struct LaunchService: Launching, Sendable {
     let tempDir = fm.temporaryDirectory
     let stdoutURL = tempDir.appendingPathComponent("ignitero-cmux-stdout-\(UUID().uuidString).log")
     let stderrURL = tempDir.appendingPathComponent("ignitero-cmux-stderr-\(UUID().uuidString).log")
-    let stdinURL = tempDir.appendingPathComponent("ignitero-cmux-stdin-\(UUID().uuidString).txt")
     // ハンドル取得前に失敗しても、一時ファイルを必ず削除する。
     // 後から登録するハンドルの close が先に実行されるよう、この defer を最初に置く。
     defer {
       try? fm.removeItem(at: stdoutURL)
       try? fm.removeItem(at: stderrURL)
-      try? fm.removeItem(at: stdinURL)
     }
     _ = fm.createFile(atPath: stdoutURL.path, contents: nil)
     _ = fm.createFile(atPath: stderrURL.path, contents: nil)
@@ -754,20 +779,7 @@ public struct LaunchService: Launching, Sendable {
     let stderrHandle = try openOutputHandle(stderrURL)
     defer { try? stderrHandle.close() }
     // 入力が無い操作にも空の標準入力を渡し、端末から起動したランチャーの TTY を CLI に引き継がない。
-    let stdinHandle: FileHandle
-    if let standardInput {
-      // 入力は実行するコマンドそのものなので、本人だけが読める権限で書く。
-      guard
-        fm.createFile(
-          atPath: stdinURL.path, contents: standardInput,
-          attributes: [.posixPermissions: 0o600])
-      else {
-        throw LaunchError.scriptExecutionFailed("Failed to write the cmux CLI input")
-      }
-      stdinHandle = try FileHandle(forReadingFrom: stdinURL)
-    } else {
-      stdinHandle = try FileHandle(forReadingFrom: URL(fileURLWithPath: "/dev/null"))
-    }
+    let stdinHandle = try commandInput(standardInput)
     defer { try? stdinHandle.close() }
 
     // ログには操作の種類だけを残し、パス・端末 ID・入力は残さない。
@@ -795,7 +807,7 @@ public struct LaunchService: Launching, Sendable {
         status: process.terminationStatus
       )
       logger.error(
-        "cmux \(operation, privacy: .public) failed (status: \(process.terminationStatus)): \(message, privacy: .public)"
+        "cmux \(operation, privacy: .public) failed (status: \(process.terminationStatus))"
       )
       throw LaunchError.scriptExecutionFailed(message)
     }
@@ -803,7 +815,7 @@ public struct LaunchService: Launching, Sendable {
       .trimmingCharacters(in: .whitespacesAndNewlines)
   }
 
-  /// cmux CLI の stderr から、ログとエラーに使う文を取り出す。
+  /// cmux CLI の stderr から、呼び出し元に返すエラーの詳細を取り出す。
   ///
   /// `--json` を付けた呼び出しは失敗を `{"code": …, "message": …}` で返すため、message と code を使う。
   static func cmuxErrorMessage(fromStandardError text: String, status: Int32) -> String {

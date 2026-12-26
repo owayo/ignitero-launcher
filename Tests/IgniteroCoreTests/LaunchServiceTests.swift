@@ -204,6 +204,26 @@ struct LaunchServiceAppleScriptTests {
     #expect(script.contains("activate"))
   }
 
+  @Test("iTerm2 は入力までに前面の窓が変わっても作成した窓を使う")
+  func iterm2TargetsCreatedWindow() {
+    let script = LaunchService.appleScript(for: .iterm2, command: "pwd", workingDirectory: nil)
+    #expect(script.contains("set targetWindow to (create window with default profile)"))
+    #expect(script.contains("tell current session of targetWindow"))
+    #expect(!script.contains("current window"))
+  }
+
+  @Test("引数の上限を超える AppleScript も末尾まで届き、エラーの詳細を返す")
+  func largeAppleScriptReachesInterpreter() throws {
+    // 端末には送らず、長いコメントの後にある文が実行されたことを確かめる。
+    let script = "-- " + String(repeating: "x", count: 2 * 1024 * 1024) + "\nerror \"末尾まで到達\""
+    do {
+      try LaunchService.executeAppleScript(script, terminal: .terminal)
+      Issue.record("末尾のエラーが返りませんでした")
+    } catch LaunchError.scriptExecutionFailed(let message) {
+      #expect(message.contains("末尾まで到達"))
+    }
+  }
+
   @Test func terminalAppleScriptWithWorkingDirectory() {
     let script = LaunchService.appleScript(
       for: .terminal,
@@ -394,6 +414,36 @@ struct LaunchServiceAppleScriptEscapingEdgeCaseTests {
 
 @Suite("LaunchService Command Script Generation")
 struct LaunchServiceCommandScriptTests {
+  @Test("端末が後で読むスクリプトは所有者だけが読み書き実行できる")
+  func scriptIsPrivateAndRemainsAfterOpen() async throws {
+    var savedURL: URL?
+    defer {
+      if let savedURL { try? FileManager.default.removeItem(at: savedURL) }
+    }
+    let content = LaunchService.commandScript(command: "echo 日本語", workingDirectory: nil)
+    try await LaunchService.openCommandScript(content) { savedURL = $0 }
+    let url = try #require(savedURL)
+    let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+    #expect(attributes[.posixPermissions] as? Int == 0o700)
+    #expect(try String(contentsOf: url, encoding: .utf8) == content)
+  }
+
+  @Test("端末がスクリプトを開けなければ直ちに削除し、元のエラーを返す")
+  func failedOpenRemovesScript() async throws {
+    var savedURL: URL?
+    do {
+      try await LaunchService.openCommandScript("pwd") { url in
+        savedURL = url
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        throw CocoaError(.fileReadNoPermission)
+      }
+      Issue.record("端末のエラーが返りませんでした")
+    } catch let error as CocoaError {
+      #expect(error.code == .fileReadNoPermission)
+    }
+    let url = try #require(savedURL)
+    #expect(!FileManager.default.fileExists(atPath: url.path))
+  }
 
   @Test func ghosttyCommandScript() {
     let script = LaunchService.commandScript(
